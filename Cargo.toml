@@ -1,0 +1,24 @@
+[package]
+name = "stepwise"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Zero-guesswork step-by-step instructions in a vim- and mouse-friendly Rust TUI for Claude Code and AI agents"
+repository = "https://github.com/yoyocharlie/stepwise"
+keywords = ["tui", "claude", "cli", "instructions", "workflow"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.28"
+ratatui = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-width = "0.2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
