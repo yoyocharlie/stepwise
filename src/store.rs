@@ -11,6 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub struct UiConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hw_mode: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -379,6 +381,7 @@ mod tests {
             revision: 0,
             updated_at: String::new(),
             handoff: None,
+            messages: Vec::new(),
         };
 
         store.save_new_or_replace(&mut guide).unwrap();
@@ -419,6 +422,29 @@ mod tests {
         assert!(store.is_tui_running());
         drop(guard);
         assert!(!store.lock_path().exists());
+
+        let _ = fs::remove_dir_all(store.root());
+    }
+
+    #[test]
+    fn ui_config_legacy_and_hw_mode_roundtrip() {
+        let store = temp_store("config");
+        store.ensure_dirs().unwrap();
+
+        // Legacy config without hw_mode deserializes cleanly
+        fs::write(store.config_path(), br#"{"theme":"tokyo"}"#).unwrap();
+        let legacy = store.load_config();
+        assert_eq!(legacy.theme.as_deref(), Some("tokyo"));
+        assert_eq!(legacy.hw_mode, None);
+
+        // Save with hw_mode and reload
+        let updated = UiConfig {
+            theme: Some("chalk".to_string()),
+            hw_mode: Some("coop".to_string()),
+        };
+        store.save_config(&updated).unwrap();
+        let reloaded = store.load_config();
+        assert_eq!(reloaded, updated);
 
         let _ = fs::remove_dir_all(store.root());
     }

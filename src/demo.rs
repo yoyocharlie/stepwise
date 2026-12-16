@@ -1,11 +1,13 @@
-use crate::model::{CopyItem, CopyKind, FieldItem, Guide, InputField, Step, StepStatus, UrlItem};
+use crate::model::{
+    CopyItem, CopyKind, FieldItem, Guide, InputField, OledRole, Step, StepStatus, UrlItem,
+};
 
 pub fn demo_guide() -> Guide {
     let mut guide = Guide {
         id: "demo-github-oauth".to_string(),
         title: "Configure GitHub OAuth for Local App".to_string(),
         summary: Some(
-            "Exact URLs, form values, live verification, and token capture — zero guesswork."
+            "Exact URLs, form values, live verification, and token capture with zero guesswork."
                 .to_string(),
         ),
         cwd: None,
@@ -51,7 +53,7 @@ pub fn demo_guide() -> Guide {
                 ),
                 status: StepStatus::Active,
                 agent_note: Some(
-                    "Try `o` to open the URL, `1`–`4` or `y` to copy, `t` to cycle themes, `:` for commands, and `Space` when done."
+                    "Trigger pads 1–4 above, press Space when done, Tab to switch DECK / CO-OP / OLED, or t to change faceplate."
                         .to_string(),
                 ),
                 ..Step::default()
@@ -60,7 +62,7 @@ pub fn demo_guide() -> Guide {
                 id: "capture-credentials".to_string(),
                 title: "Paste Client ID & Client Secret".to_string(),
                 action: Some(
-                    "Generate a client secret, then press `i` (or click a box) so Claude can write .env.local for you."
+                    "Generate a client secret, then press i (or click a slot) so Claude can write .env.local for you."
                         .to_string(),
                 ),
                 path: vec![
@@ -84,7 +86,7 @@ pub fn demo_guide() -> Guide {
                         secret: true,
                     },
                 ],
-                expect: Some("Both inputs show a green saved checkmark.".to_string()),
+                expect: Some("Both slots show ● Saved.".to_string()),
                 status: StepStatus::Pending,
                 ..Step::default()
             },
@@ -92,7 +94,7 @@ pub fn demo_guide() -> Guide {
                 id: "verify-db-schema".to_string(),
                 title: "Verify local environment & session schema".to_string(),
                 action: Some(
-                    "Press `x` (or click ▶ Run) to execute the check right inside stepwise, or copy the SQL query."
+                    "Press x (or click ▶ Run) to execute the check inside stepwise, or click the SQL well to copy."
                         .to_string(),
                 ),
                 items: vec![
@@ -117,10 +119,10 @@ pub fn demo_guide() -> Guide {
                 id: "handoff".to_string(),
                 title: "Hand off back to Claude".to_string(),
                 action: Some(
-                    "Press `S` to signal completion, or `m` to send a custom message straight back to Claude."
+                    "Press S to send progress, or press m to message Claude from the OLED screen."
                         .to_string(),
                 ),
-                expect: Some("Status bar confirms '↗ Sent progress to agent'.".to_string()),
+                expect: Some("Footplate confirms progress sent to Claude.".to_string()),
                 status: StepStatus::Pending,
                 ..Step::default()
             },
@@ -128,7 +130,14 @@ pub fn demo_guide() -> Guide {
         revision: 1,
         updated_at: String::new(),
         handoff: None,
+        messages: Vec::new(),
     };
     guide.normalize();
+    guide.push_message(OledRole::Sys, None, "Loaded demo guide (4 steps).");
+    guide.push_message(
+        OledRole::Claude,
+        Some("register-app".to_string()),
+        "Ready on port 3000. Trigger pads 1–4 above, press m to message me, or Tab to switch DECK / CO-OP / OLED.",
+    );
     guide
 }

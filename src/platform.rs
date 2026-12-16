@@ -7,6 +7,8 @@ use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
@@ -266,8 +268,32 @@ fn shell_quote(s: &str) -> String {
     format!("'{escaped}'")
 }
 
+#[allow(dead_code)]
 pub fn run_shell_command(cmd: &str, cwd: Option<&str>, timeout_secs: u64) -> CommandResult {
+    run_shell_command_cancellable(cmd, cwd, timeout_secs, None).0
+}
+
+pub fn run_shell_command_cancellable(
+    cmd: &str,
+    cwd: Option<&str>,
+    timeout_secs: u64,
+    cancel: Option<&AtomicBool>,
+) -> (CommandResult, bool) {
     let started = Instant::now();
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return (
+            CommandResult {
+                command: cmd.to_string(),
+                exit_code: 130,
+                stdout: String::new(),
+                stderr: "Aborted by user".to_string(),
+                duration_ms: 0,
+                ran_at: utc_now_iso(),
+            },
+            true,
+        );
+    }
+
     let mut command = Command::new("sh");
     command
         .args(["-c", cmd])
@@ -283,28 +309,44 @@ pub fn run_shell_command(cmd: &str, cwd: Option<&str>, timeout_secs: u64) -> Com
     }
 
     let Ok(mut child) = command.spawn() else {
-        return CommandResult {
-            command: cmd.to_string(),
-            exit_code: 127,
-            stdout: String::new(),
-            stderr: "Failed to spawn sh".to_string(),
-            duration_ms: started.elapsed().as_millis() as u64,
-            ran_at: utc_now_iso(),
-        };
+        return (
+            CommandResult {
+                command: cmd.to_string(),
+                exit_code: 127,
+                stdout: String::new(),
+                stderr: "Failed to spawn sh".to_string(),
+                duration_ms: started.elapsed().as_millis() as u64,
+                ran_at: utc_now_iso(),
+            },
+            false,
+        );
     };
 
-    let stdout_handle = child
-        .stdout
-        .take()
-        .map(|mut pipe| std::thread::spawn(move || read_bounded(&mut pipe, 8192)));
-    let stderr_handle = child
-        .stderr
-        .take()
-        .map(|mut pipe| std::thread::spawn(move || read_bounded(&mut pipe, 8192)));
+    let stdout_rx = child.stdout.take().map(|mut pipe| {
+        let (tx, rx) = mpsc::sync_channel::<String>(1);
+        std::thread::spawn(move || {
+            let _ = tx.send(read_bounded(&mut pipe, 8192));
+        });
+        rx
+    });
+    let stderr_rx = child.stderr.take().map(|mut pipe| {
+        let (tx, rx) = mpsc::sync_channel::<String>(1);
+        std::thread::spawn(move || {
+            let _ = tx.send(read_bounded(&mut pipe, 8192));
+        });
+        rx
+    });
 
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
     let mut timed_out = false;
+    let mut cancelled = false;
     let exit_code = loop {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            cancelled = true;
+            let _ = child.kill();
+            let _ = child.wait();
+            break 130;
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status.code().unwrap_or(1),
             Ok(None) => {
@@ -314,33 +356,47 @@ pub fn run_shell_command(cmd: &str, cwd: Option<&str>, timeout_secs: u64) -> Com
                     let _ = child.wait();
                     break 124;
                 }
-                std::thread::sleep(Duration::from_millis(25));
+                std::thread::sleep(Duration::from_millis(20));
             }
             Err(_) => break 1,
         }
     };
 
-    let stdout = stdout_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    let mut stderr = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    if timed_out {
+    let read_pipe = |rx_opt: Option<mpsc::Receiver<String>>| -> String {
+        let Some(rx) = rx_opt else {
+            return String::new();
+        };
+        if timed_out || cancelled {
+            rx.recv_timeout(Duration::from_millis(120))
+                .unwrap_or_default()
+        } else {
+            rx.recv().unwrap_or_default()
+        }
+    };
+
+    let stdout = read_pipe(stdout_rx);
+    let mut stderr = read_pipe(stderr_rx);
+
+    if cancelled {
+        stderr = "Aborted by user".to_string();
+    } else if timed_out {
         if !stderr.is_empty() {
             stderr.push('\n');
         }
         stderr.push_str(&format!("Command timed out after {timeout_secs}s"));
     }
 
-    CommandResult {
-        command: cmd.to_string(),
-        exit_code,
-        stdout: stdout.trim_end().to_string(),
-        stderr: stderr.trim_end().to_string(),
-        duration_ms: started.elapsed().as_millis() as u64,
-        ran_at: utc_now_iso(),
-    }
+    (
+        CommandResult {
+            command: cmd.to_string(),
+            exit_code,
+            stdout: stdout.trim_end().to_string(),
+            stderr: stderr.trim_end().to_string(),
+            duration_ms: started.elapsed().as_millis() as u64,
+            ran_at: utc_now_iso(),
+        },
+        cancelled,
+    )
 }
 
 fn read_bounded<R: Read>(reader: &mut R, limit: usize) -> String {
@@ -435,4 +491,16 @@ pub fn detect_multiplexer() -> Option<&'static str> {
         return Some("kitty");
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_shell_command_wrapper_returns_output() {
+        let res = run_shell_command("echo ok-wrapper", None, 5);
+        assert_eq!(res.exit_code, 0);
+        assert_eq!(res.stdout, "ok-wrapper");
+    }
 }

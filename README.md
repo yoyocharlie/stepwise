@@ -1,26 +1,35 @@
 # stepwise
 
-**Zero-guesswork, step-by-step instructions from Claude Code — inside a fast, vim- and mouse-friendly Rust TUI.**
+**Zero-guesswork, step-by-step instructions from Claude Code inside a tactile hardware-deck Rust TUI with a live recessed OLED Co-Pilot.**
 
 Instead of burying exact URLs, SQL queries, callback fields, and API keys inside long scrolling chat walls, `stepwise` teaches Claude to emit crisp, zero-placeholder steps directly into a live interactive terminal pane where you and the agent work side by side.
 
 ```text
-╭─ ◆ stepwise │ Configure GitHub OAuth for Local App ──── 1/4 ━━╸─────── 25% ● live ◐ Tokyo ◫ ─╮
-╭ Steps ──────────────────╮╭ Step 3/4 ──────────────────────────────────────────────────────────╮
-│ ✓  1. Register OAuth App││  Verify local environment & session schema               ○ TODO    │
-│ │                       ││                                                                    │
-│ ▸  2. Paste Credentials ││  Press `x` (or click ▶ Run) to execute right inside stepwise.      │
-│ ┆                       ││  ────────────────────────────────────────────────────────────────  │
-│▎○  3. Verify DB Schema  ││  ╭─ [1] COMMAND · Check local toolchain ── [x ▶ Run] ─ [y Copy] ─╮ │
-│ ┆                       ││  │ echo "Ready on $(uname -s)/$(uname -m)"                       │ │
-│ ○  4. Hand off to Claude││  ╰───────────────────────────────────────────────────────────────╯ │
-│                         ││                                                                    │
-│                         ││  ╭─ VERIFY CHECK ─────────────────────────────────── [v ▶ Verify]─╮│
-│                         ││  │ echo "auth_sessions OK: id, user_id, provider, expires_at"     ││
-│                         ││  ╰───────────────────────────────────────────────────────────────╯│
-╰─────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
- ✓ Done  ⊘ Skip  ! Stuck  ✎ Message  ↗ Send to Claude  ? Help
- j/k step · Space done · o open · y copy · x run · v verify · i input · m msg · : cmd · t theme · z zen
+  ◢ stepwise  Configure GitHub OAuth for Local App  ██░░░░░░ 01/04      □ DECK  ■ CO-OP  □ OLED  Chalk  ◫
+▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁
+ ▸ Channels         3/4 │  03  Verify local environment & session schema                       ○ Mark done
+  01 Register a new… ●  │ ─────────────────────────────────────────────────────────────────────────────────
+   Done             ███ │ Press x (or click ▶ Run) to execute inside stepwise, or click the SQL well to copy.
+ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │
+  02 Paste Client ID ●  │  1  Check local toolchain  Command                               ▶ Run   Copy
+   2/2 saved        ███ │  $ echo "Ready on $(uname -s)/$(uname -m) at $(date -u +%H:%M:%SZ)"
+ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+ ▎03 Verify local e… ●  │  2  Inspect auth_sessions columns  Query                                 Copy
+ ▎ Fault E1         ▄▄▄ │  SELECT column_name, data_type FROM information_schema.columns ...
+ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  04 Hand off back … ●  │  3  Verify  ● FAULT                           f  Ask Claude to fix   v  Verify
+   Verify           ▄▄▄ │  ▎ Exit 1  14ms                                                          Copy
+ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │  ▎ ERROR: relation "auth_sessions" does not exist
+                        │ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+ ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄ │▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+  Elapsed        FAULT  │ ● Claude  Linked to 03  Verify local environment & session schema   Tab Full OLED
+    ▛▀▜ ▀▀▜   ▛▀▜ ▛▀▜   │  ▸ Loaded demo guide (4 steps).
+    ▌ ▐   ▌ ▪ ▌ ▐ ▛▀▜   │  ▎ ! Step 03 verify failed (exit 1): relation "auth_sessions" missing. Press f.
+    ▙▄▟   ▌ ▪ ▙▄▟ ▙▄▟   │
+  ⣀⣠⣴⣿⣿⣴⣠⣀⣀⣀⣀⣠⣴⣿⣿⣴⣠⣀  │
+ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │ › Message Claude…  (press m)                                              Send ↵
+▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+ f fix  x run  v verify  j/k channel  Space done  m message  Tab mode  ? help     ▲ Fault E1 on step 03
 ```
 
 ## Install
@@ -59,11 +68,12 @@ Add `--keep-data` to either uninstall command to preserve saved guides and theme
 
 ## Highlights
 
-- **Connected Timeline & 6 Curated Themes**: Cycle `Tokyo`, `Catppuccin`, `Rosé Pine`, `Nord`, `Mono`, and `ANSI` live with `t` (persisted automatically), or press `z` for full-width Zen focus mode.
-- **Inline Command Runner & One-Key Verify**: Press `x` (or click `[x ▶ Run]`) on any `command` block, or `v` (`[v ▶ Verify]`) on a step's verify check. Output renders inline (`OUTPUT · ✓ exit 0 · 8ms`) and syncs back to Claude via `stepwise status`/`wait`.
-- **Vim Command Palette (`:`) & Quick Messaging (`m`)**: Jump directly to step 3 with `:3`, switch themes with `:theme rose`, export full Markdown with `:export`, or press `m` to send a custom message straight back to Claude.
-- **Full Mouse + Hover Support**: Hover and click steps, URL pills, `[y Copy]` (with instant inline `✓ Copied` flash), `[x ▶ Run]`, `[v ▶ Verify]`, input boxes, theme/Zen toggles, and footer pills — plus per-pane scroll wheel.
-- **Stationary Selection**: Marking steps done (`Space`), skipped (`s`), or undoing (`u`) never jerks your cursor away from the step you're looking at.
+- **Tactile Field Deck & 4 Hardware Faceplates**: Cycle `Field Chalk` (default anodized light faceplate), `Synth Carbon` (dark anodized), `Radar Phosphor` (emerald/amber scope), and `ANSI` (16-color / `NO_COLOR` safe) live with `t` (persisted automatically). Legacy aliases (`tokyo`, `catppuccin`, `rose`, `nord`, `mono`, `16`) remain supported via `--theme` and `:theme`.
+- **3-Way Hardware Mode Switch (`DECK / CO-OP / OLED`)**: Press `Tab` / `Shift+Tab` (or click the top switch) to glide between `DECK` (full hardware deck + 2-row OLED ticker), `CO-OP` (split deck + live OLED Co-Pilot), and `OLED` (full-height Co-Pilot screen). Press `z` (or click `◫`) for Zen mode.
+- **Patchbay Channel Strip + Live Block-Art Stopwatch & Braille Oscilloscope**: Each channel card displays live telemetry (`2/3 copied`, `2/2 saved`, `Verified`, `Fault E1`) with a 3-cell micro-meter and shape-coded LED, anchored by a recessed jet-black OLED stopwatch (`MM:SS`) and live rotating Braille waveform (`IDLE` / `EXEC` / `SYNC` / `FAULT`).
+- **Non-Blocking Async Command Runner & Fault LED Auto-Diagnosis**: Press `x` (or click `▶ Run`) on any `command` block, or `v` (`v Verify`) on a step's verify check. Commands execute asynchronously (cancel anytime with `Esc` or `Ctrl+x`), render inline per-block output sub-wells, and light the blinking Fault LED on non-zero exit — press `f` (or click `f Ask Claude to fix`) to send exit diagnostics straight back to Claude.
+- **Inline OLED Co-Pilot (`m`) & Masked Secret Confirmation (`S`)**: Press `m` to type directly into the recessed OLED composer (`Esc` preserves your draft while live Claude replies keep streaming in). When credentials are captured via `i`, pressing `S` stages a masked preview inside the OLED (`a` commit, `d` cancel, `i` edit missing) before waking `stepwise wait`.
+- **Safe Mouse Ergonomics & Stationary Selection**: Clicking any code or command well copies safely without executing; one-click exit saves inputs or preserves OLED drafts; independent 3-region scroll wheel works over Channels, Deck, and OLED; marking steps Done (`Space`), Skipped (`s`), or Undo (`u`) never moves your cursor.
 
 ## Using with Claude Code
 
@@ -77,34 +87,38 @@ Claude automatically activates `/stepwise` when you ask for manual setup, consol
 2. Claude pipes the structured steps into `stepwise load --open`.
    - Inside **tmux**, **Zellij**, **WezTerm**, or **Kitty**, `stepwise` opens or hot-reloads in a split pane automatically.
    - Outside a multiplexer, run `stepwise` in any second terminal tab/pane.
-3. Work through each step with keyboard or mouse — Claude sees your inputs, command outputs, blocker notes, and `m`/`S` handoffs live and can reply inline via `stepwise reply`.
+3. Work through each channel with keyboard or mouse — Claude sees your inputs, command outputs, fault diagnostics (`f`), blocker notes (`b`), and OLED messages (`m` / `S`) live, and replies straight into the OLED log via `stepwise reply`, `add-step`, and `update-step`.
 
 ## Keyboard & Mouse Reference
 
 | Key / Action | Effect |
 | --- | --- |
-| `j` / `k` or `↓` / `↑` | Move step (sidebar) or action item (detail pane) |
-| `h` / `l` or `←` / `→` / `Tab` | Switch focus between Steps and Detail pane |
-| `gg` / `G` · `:N` | Jump to first / last step or item · Jump directly to step `N` |
-| `J` / `K` or `Ctrl+d` / `Ctrl+u` | Scroll detail card down / up |
-| `Space` | Toggle current step Done (`✓`) (selection stays put) |
-| `s` / `b` / `u` | Toggle Skipped (`⊘`) / Mark Blocked with note (`!`) / Undo |
-| `o` | Open focused (or first) URL in browser |
-| `y` / `Y` | Copy focused item (native + OSC 52) / Copy entire step |
-| `x` / `v` | Run focused command block / Run step verify check |
-| `1`–`9` | Trigger numbered URL, field, command/query block, or input |
-| `i` / `n` | Edit input field (`Ctrl+r` reveal secret) / Add step note |
-| `m` / `S` (`Shift+S`) | Send custom message / Send progress & inputs back to Claude |
-| `:` | Open Vim command palette (`:send`, `:theme`, `:zen`, `:export`, `:q`) |
-| `t` / `z` | Cycle theme (6 built-in) / Toggle Zen focus mode |
-| `/` · `p` · `[` / `]` | Filter steps · Open guide picker · Cycle guides |
-| `?` / `q` | Toggle help overlay / Quit |
-| **Mouse** | Hover & click steps, URLs, copy/run/verify buttons, inputs, pills; scroll |
+| `Tab` / `Shift+Tab` | Cycle 3-way hardware mode (`DECK` → `CO-OP` → `OLED` / reverse) |
+| `h` / `l` or `←` / `→` | Switch focus between Channels and Deck (or OLED in `OLED` mode) |
+| `{` / `}` | Previous / next visible channel from any focus or Zen mode |
+| `j` / `k` or `↓` / `↑` | Navigate channels, step tactile pads, or scroll OLED log |
+| `gg` / `G` · `:N` | Jump to top / bottom of focused pane · Jump directly to step `N` |
+| `J` / `K` or `Ctrl+d` / `Ctrl+u` | Scroll active pane (Deck or OLED) |
+| `Space` / `s` / `u` | Toggle Done / Toggle Skipped / Undo (selection stays stationary) |
+| `1`–`9` | Trigger numbered pad (Open URL, Copy field, Run command, Verify, Edit input) |
+| `o` / `y` / `Y` | Open URL / Safe copy focused item (never executes) / Copy full step |
+| `x` / `v` | Run focused command block / Run step verify check asynchronously |
+| `f` | Send active channel's failed output diagnostics to Claude |
+| `Esc` / `Ctrl+x` | Cancel running command, or return focus from OLED to Deck |
+| `i` | Edit input buffer (`Tab`/`Shift+Tab` cycle, `Ctrl+r` reveal secret, `Enter` save) |
+| `m` | Focus inline OLED composer (`Up`/`Down` scroll log, `Esc` keeps draft, `Enter` send) |
+| `S` (`Shift+S`) | Send progress to Claude (opens masked OLED confirmation when inputs are filled) |
+| `n` / `b` | Edit channel note / Mark channel Blocked and alert Claude |
+| `:` / `/` | Command palette (`:deck`, `:coop`, `:oled`, `:theme`, `:fault`, `:cancel`, `:export`, `:q`) / Channel search (`Ctrl+u` clear, `Ctrl+n`/`p` match) |
+| `t` / `z` | Cycle hardware faceplate (`Field Chalk`, `Synth Carbon`, `Radar Phosphor`, `ANSI`) / Toggle Zen mode |
+| `p` / `Ctrl+p` · `[` / `]` | Open Guide picker / Cycle saved guides |
+| `?` / `q` | Toggle scrollable controls modal / Quit (cancels active run) |
+| **Mouse** | Hover & click channels, mode switch, pads, Copy/`▶ Run`/`v Verify`/`f` buttons, OLED composer & confirm tray; independent 3-region scroll wheel |
 
 ## CLI Commands
 
 ```text
-stepwise [ui] [--id <id>] [--theme auto|tokyo|catppuccin|rose|nord|mono|ansi]
+stepwise [ui] [--id <id>] [--theme auto|chalk|carbon|phosphor|ansi]
 stepwise load [FILE|-] [--id <id>] [--open] [--pane right|bottom|popup] [--no-focus] [--json]
 stepwise open [--id <id>] [--pane right|bottom|popup] [--no-focus] [--json]
 stepwise status [--id <id>] [--json] [--redact-secrets]
@@ -121,6 +135,8 @@ stepwise update [--check] [--version <tag>] [--from-source] [--skill-only] [--pr
 stepwise uninstall [--yes] [--keep-data] [--project] [--dry-run] [--json]
 stepwise doctor [--json]
 ```
+
+Legacy `--theme` aliases (`tokyo`, `catppuccin`, `rose`, `nord`, `mono`, `16`, `field-chalk`, `synth-carbon`, `radar-phosphor`) are automatically mapped to the corresponding hardware faceplate.
 
 ## License
 

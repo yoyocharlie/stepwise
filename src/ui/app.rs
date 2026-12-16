@@ -1,7 +1,15 @@
 use crate::demo::demo_guide;
-use crate::model::{utc_now_iso, CopyKind, Guide, HandoffEvent, HandoffReason, Step, StepStatus};
-use crate::platform::{copy_to_clipboard, open_url, run_shell_command};
+use crate::model::{
+    utc_now_iso, CommandResult, CopyKind, Guide, HandoffEvent, HandoffReason, OledRole, Step,
+    StepStatus,
+};
+use crate::platform::{copy_to_clipboard, open_url};
 use crate::store::{Store, UiConfig};
+use crate::ui::runner::{
+    latest_failed_output, step_fault_code, CommandRunner, RunEvent, RunKind, RunTarget,
+    StepRuntimeOutputs,
+};
+use crate::ui::text::{apply_line_edit_key, truncate_display, truncate_mid};
 use crate::ui::theme::{Theme, ThemeMode};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -10,15 +18,105 @@ use ratatui::layout::Rect;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HwMode {
+    Deck,
+    #[default]
+    Coop,
+    Oled,
+}
+
+impl HwMode {
+    pub fn next(self) -> Self {
+        match self {
+            HwMode::Deck => HwMode::Coop,
+            HwMode::Coop => HwMode::Oled,
+            HwMode::Oled => HwMode::Deck,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            HwMode::Deck => HwMode::Oled,
+            HwMode::Coop => HwMode::Deck,
+            HwMode::Oled => HwMode::Coop,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            HwMode::Deck => "deck",
+            HwMode::Coop => "coop",
+            HwMode::Oled => "oled",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HwMode::Deck => "DECK",
+            HwMode::Coop => "CO-OP",
+            HwMode::Oled => "OLED",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "deck" => Some(HwMode::Deck),
+            "coop" | "co-op" | "split" => Some(HwMode::Coop),
+            "oled" | "chat" => Some(HwMode::Oled),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
-    Steps,
-    Detail,
+    Channels,
+    Deck,
+    Oled,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LineBuffer {
+    pub text: String,
+    pub cursor: usize,
+}
+
+impl LineBuffer {
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.text.clear();
+        self.cursor = 0;
+    }
+
+    pub fn insert_str(&mut self, s: &str) {
+        let cur = self.cursor.min(self.text.len());
+        self.text.insert_str(cur, s);
+        self.cursor = cur + s.len();
+    }
+
+    pub fn apply_key(&mut self, key: KeyEvent) -> bool {
+        apply_line_edit_key(&mut self.text, &mut self.cursor, key)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingHandoff {
+    pub step_id: Option<String>,
+    pub target_label: String,
+    pub preview_lines: Vec<String>,
+    pub missing_inputs_count: usize,
+    pub custom_message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
     Normal,
+    OledCompose,
+    ConfirmHandoff(PendingHandoff),
     InsertInput {
         input_idx: usize,
         buffer: String,
@@ -29,10 +127,6 @@ pub enum Mode {
         buffer: String,
         cursor: usize,
         mark_blocked: bool,
-    },
-    SendMessage {
-        buffer: String,
-        cursor: usize,
     },
     CommandPalette {
         buffer: String,
@@ -68,17 +162,22 @@ pub enum ActionItem {
         label: String,
         value: String,
     },
-    CopyBlock {
-        num: usize,
-        kind: CopyKind,
-        label: Option<String>,
-        content: String,
-    },
     Input {
         num: usize,
         input_idx: usize,
         key: String,
         label: String,
+    },
+    CopyBlock {
+        num: usize,
+        block_idx: usize,
+        kind: CopyKind,
+        label: Option<String>,
+        content: String,
+    },
+    Verify {
+        num: usize,
+        command: String,
     },
 }
 
@@ -87,34 +186,49 @@ impl ActionItem {
         match self {
             ActionItem::Url { num, .. }
             | ActionItem::Field { num, .. }
+            | ActionItem::Input { num, .. }
             | ActionItem::CopyBlock { num, .. }
-            | ActionItem::Input { num, .. } => *num,
+            | ActionItem::Verify { num, .. } => *num,
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HitAction {
+    Noop,
     SelectStep(usize),
-    FocusSteps,
-    FocusDetail,
-    OpenUrl(String),
+    StepPrev,
+    StepNext,
+    FocusChannels,
+    FocusDeck,
+    FocusOled,
+    SetHwMode(HwMode),
+    OpenUrl {
+        label: String,
+        url: String,
+    },
     CopyText {
         label: String,
         text: String,
     },
-    RunCommand {
+    RunBlock {
+        block_idx: usize,
         label: String,
         command: String,
-        is_verify: bool,
     },
+    RunVerify,
+    CancelRun,
+    DiagnoseFault,
     EditInput(usize),
     ToggleDone,
-    ToggleSkip,
     OpenBlockerNote,
     OpenNote,
-    OpenQuickMessage,
-    SendHandoff,
+    FocusOledCompose,
+    SubmitOledCompose,
+    RequestHandoff,
+    ApproveHandoff,
+    CancelHandoff,
+    EditMissingInput,
     CycleTheme,
     ToggleZen,
     ToggleHelp,
@@ -132,33 +246,37 @@ pub struct HitRegion {
 
 impl HitRegion {
     pub fn contains(&self, col: u16, row: u16) -> bool {
-        col >= self.rect.x
-            && col < self.rect.x.saturating_add(self.rect.width)
-            && row >= self.rect.y
-            && row < self.rect.y.saturating_add(self.rect.height)
+        rect_contains(self.rect, col, row)
     }
 }
 
 pub const PALETTE_COMMANDS: &[(&str, &str)] = &[
-    ("done", "Toggle current step done"),
-    ("skip", "Toggle current step skipped"),
-    ("block", "Mark step blocked (:block <reason>)"),
-    ("note", "Set step note (:note <text>)"),
-    ("send", "Send progress/message to Claude (:send [msg])"),
+    ("deck", "Switch layout to DECK (full deck + OLED ticker)"),
+    ("coop", "Switch layout to CO-OP (split deck + OLED)"),
+    ("oled", "Switch layout to OLED (full Co-Pilot screen)"),
+    ("mode", "Switch layout (:mode deck|coop|oled)"),
+    ("done", "Toggle current channel done"),
+    ("skip", "Toggle current channel skipped"),
+    ("block", "Mark channel blocked (:block <reason>)"),
+    ("note", "Set channel note (:note <text>)"),
+    ("send", "Send progress or message to Claude (:send [msg])"),
     ("run", "Run focused or first shell command"),
-    ("verify", "Run step verify check"),
+    ("verify", "Run channel verify check"),
+    ("fault", "Send failed output diagnostics to Claude"),
+    ("diagnose", "Send failed output diagnostics to Claude"),
+    ("cancel", "Cancel currently running command"),
     ("open", "Open focused or first URL"),
-    ("copy", "Copy focused item"),
+    ("copy", "Copy focused item (never executes)"),
     ("export", "Copy full guide as Markdown"),
     (
         "theme",
-        "Switch theme (:theme tokyo|catppuccin|rose|nord|mono|ansi)",
+        "Switch faceplate (:theme chalk|carbon|phosphor|ansi)",
     ),
-    ("zen", "Toggle sidebar Zen focus mode"),
+    ("zen", "Toggle Zen mode (collapse channel strip)"),
     ("undo", "Undo last status change"),
     ("guides", "Open guide switcher"),
     ("demo", "Load interactive demo guide"),
-    ("help", "Show keyboard & mouse reference"),
+    ("help", "Show keyboard and mouse controls"),
     ("quit", "Quit stepwise"),
 ];
 
@@ -166,39 +284,69 @@ pub struct App {
     pub store: Store,
     pub theme_mode: ThemeMode,
     pub theme: Theme,
+    pub hw_mode: HwMode,
     pub zen_mode: bool,
     pub guide: Option<Guide>,
     pub loaded_revision: u64,
     pub loaded_stamp: Option<(u128, u64)>,
+    pub last_poll_at: Instant,
     pub selected_step: usize,
     pub selected_action: usize,
     pub focus: Focus,
     pub mode: Mode,
-    pub detail_scroll: u16,
-    pub detail_max_scroll: u16,
-    pub detail_viewport_h: u16,
+    pub oled_composer: LineBuffer,
+    pub deck_scroll: u16,
+    pub deck_max_scroll: u16,
+    pub deck_viewport_h: u16,
+    pub oled_scroll: u16,
+    pub oled_max_scroll: u16,
+    pub oled_viewport_h: u16,
+    pub oled_follow: bool,
     pub sidebar_scroll: u16,
+    pub channels_visible_cards: usize,
+    pub help_scroll: u16,
+    pub help_max_scroll: u16,
     pub pending_g: bool,
     pub undo_stack: Vec<(usize, StepStatus)>,
     pub toast: Option<(String, ToastKind, Instant)>,
     pub copied_flash: Option<(String, Instant)>,
+    pub copied_values: HashSet<(String, String)>,
+    pub opened_urls: HashSet<(String, String)>,
+    pub step_outputs: HashMap<String, StepRuntimeOutputs>,
+    pub runner: CommandRunner,
+    pub awaiting_agent_since: Option<Instant>,
     pub last_sync_at: Option<Instant>,
     pub unread_agent_steps: HashSet<String>,
     pub hover_pos: Option<(u16, u16)>,
     pub started_at: Instant,
     pub tick: u64,
     pub hits: Vec<HitRegion>,
-    pub sidebar_rect: Rect,
-    pub detail_rect: Rect,
+    pub channels_rect: Rect,
+    pub deck_rect: Rect,
+    pub oled_rect: Rect,
     pub action_line_ranges: Vec<(u16, u16)>,
     pub should_quit: bool,
 }
 
 impl App {
     pub fn new(store: Store, explicit_id: Option<&str>, cli_theme: Option<ThemeMode>) -> Self {
+        Self::with_runner(store, explicit_id, cli_theme, CommandRunner::new())
+    }
+
+    pub fn with_runner(
+        store: Store,
+        explicit_id: Option<&str>,
+        cli_theme: Option<ThemeMode>,
+        runner: CommandRunner,
+    ) -> Self {
         let cfg = store.load_config();
         let theme_mode = ThemeMode::resolve(cli_theme, cfg.theme.as_deref());
         let theme = Theme::from_mode(theme_mode);
+        let hw_mode = cfg
+            .hw_mode
+            .as_deref()
+            .and_then(HwMode::from_name)
+            .unwrap_or(HwMode::Coop);
 
         let cwd = std::env::current_dir()
             .ok()
@@ -208,7 +356,9 @@ impl App {
             .ok()
             .flatten();
 
+        let mut step_outputs = HashMap::new();
         let (loaded_revision, loaded_stamp, selected_step) = if let Some(ref g) = guide {
+            hydrate_guide_outputs(g, &mut step_outputs);
             let stamp = store.file_stamp(&g.id);
             let initial_step = first_unfinished_step(g).unwrap_or(0);
             (g.revision, stamp, initial_step)
@@ -220,30 +370,48 @@ impl App {
             store,
             theme_mode,
             theme,
+            hw_mode,
             zen_mode: false,
             guide,
             loaded_revision,
             loaded_stamp,
+            last_poll_at: Instant::now()
+                .checked_sub(Duration::from_secs(1))
+                .unwrap_or_else(Instant::now),
             selected_step,
             selected_action: 0,
-            focus: Focus::Steps,
+            focus: Focus::Channels,
             mode: Mode::Normal,
-            detail_scroll: 0,
-            detail_max_scroll: 0,
-            detail_viewport_h: 10,
+            oled_composer: LineBuffer::default(),
+            deck_scroll: 0,
+            deck_max_scroll: 0,
+            deck_viewport_h: 10,
+            oled_scroll: 0,
+            oled_max_scroll: 0,
+            oled_viewport_h: 8,
+            oled_follow: true,
             sidebar_scroll: 0,
+            channels_visible_cards: 4,
+            help_scroll: 0,
+            help_max_scroll: 0,
             pending_g: false,
             undo_stack: Vec::new(),
             toast: None,
             copied_flash: None,
+            copied_values: HashSet::new(),
+            opened_urls: HashSet::new(),
+            step_outputs,
+            runner,
+            awaiting_agent_since: None,
             last_sync_at: None,
             unread_agent_steps: HashSet::new(),
             hover_pos: None,
             started_at: Instant::now(),
             tick: 0,
             hits: Vec::new(),
-            sidebar_rect: Rect::default(),
-            detail_rect: Rect::default(),
+            channels_rect: Rect::default(),
+            deck_rect: Rect::default(),
+            oled_rect: Rect::default(),
             action_line_ranges: Vec::new(),
             should_quit: false,
         }
@@ -251,6 +419,37 @@ impl App {
 
     pub fn on_tick(&mut self) {
         self.tick = self.tick.wrapping_add(1);
+        if self
+            .awaiting_agent_since
+            .is_some_and(|at| at.elapsed() >= Duration::from_secs(30))
+        {
+            self.awaiting_agent_since = None;
+        }
+    }
+
+    pub fn needs_fast_tick(&self) -> bool {
+        self.runner.is_running()
+            || self.awaiting_agent_since.is_some()
+            || self.any_step_fault()
+            || self
+                .copied_flash
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(1600))
+    }
+
+    pub fn any_step_fault(&self) -> bool {
+        let Some(ref guide) = self.guide else {
+            return false;
+        };
+        guide
+            .steps
+            .iter()
+            .any(|s| step_fault_code(s, self.step_outputs.get(&s.id)).is_some())
+    }
+
+    pub fn current_step_fault(&self) -> Option<i32> {
+        let step = self.current_step()?;
+        step_fault_code(step, self.step_outputs.get(&step.id))
     }
 
     pub fn is_recently_synced(&self) -> bool {
@@ -264,6 +463,16 @@ impl App {
         })
     }
 
+    pub fn is_value_copied(&self, step_id: &str, value: &str) -> bool {
+        self.copied_values
+            .contains(&(step_id.to_string(), value.to_string()))
+    }
+
+    pub fn is_url_opened(&self, step_id: &str, url: &str) -> bool {
+        self.opened_urls
+            .contains(&(step_id.to_string(), url.to_string()))
+    }
+
     pub fn is_hovered(&self, rect: Rect) -> bool {
         let Some((col, row)) = self.hover_pos else {
             return false;
@@ -271,8 +480,23 @@ impl App {
         rect_contains(rect, col, row)
     }
 
+    pub fn elapsed_secs(&self) -> u64 {
+        self.started_at.elapsed().as_secs()
+    }
+
+    pub fn elapsed_mm_ss(&self) -> String {
+        let secs = self.elapsed_secs();
+        if secs < 6_000 {
+            format!("{:02}:{:02}", secs / 60, secs % 60)
+        } else {
+            let hrs = (secs / 3_600).min(99);
+            let mins = (secs % 3_600) / 60;
+            format!("{hrs:02}:{mins:02}")
+        }
+    }
+
     pub fn elapsed_label(&self) -> String {
-        let secs = self.started_at.elapsed().as_secs();
+        let secs = self.elapsed_secs();
         let mins = secs / 60;
         let rem = secs % 60;
         if mins >= 60 {
@@ -324,12 +548,20 @@ impl App {
             });
             num += 1;
         }
-        for item in &step.items {
+        for (block_idx, item) in step.items.iter().enumerate() {
             items.push(ActionItem::CopyBlock {
                 num,
+                block_idx,
                 kind: item.kind,
                 label: item.label.clone(),
                 content: item.content.clone(),
+            });
+            num += 1;
+        }
+        if let Some(ref cmd) = step.verify {
+            items.push(ActionItem::Verify {
+                num,
+                command: cmd.clone(),
             });
             num += 1;
         }
@@ -364,13 +596,174 @@ impl App {
             .collect()
     }
 
+    pub fn drain_runner_events(&mut self) {
+        let events = self.runner.drain();
+        for RunEvent::Completed(ev) in events {
+            let step_id = ev.target.step_id.clone();
+            let Some(step_idx) = self
+                .guide
+                .as_ref()
+                .and_then(|g| g.steps.iter().position(|s| s.id == step_id))
+            else {
+                continue;
+            };
+
+            if ev.cancelled {
+                if let Some(ref mut guide) = self.guide {
+                    guide.push_message(
+                        OledRole::Sys,
+                        Some(step_id),
+                        format!("Cancelled command on step {:02}.", step_idx + 1),
+                    );
+                }
+                self.oled_follow = true;
+                self.set_toast("Command cancelled", ToastKind::Warn);
+                continue;
+            }
+
+            let code = ev.result.exit_code;
+            let ms = ev.result.duration_ms;
+
+            {
+                let rt = self.step_outputs.entry(step_id.clone()).or_default();
+                match &ev.target.kind {
+                    RunKind::Verify => rt.record_verify(ev.result.clone()),
+                    RunKind::Block { block_idx, .. } => {
+                        rt.record_block(*block_idx, ev.result.clone());
+                    }
+                }
+            }
+
+            match ev.target.kind {
+                RunKind::Verify => {
+                    let mut marked_done = false;
+                    let mut all_done = false;
+                    if let Some(ref mut guide) = self.guide {
+                        if let Some(step) = guide.steps.get_mut(step_idx) {
+                            step.last_output = Some(ev.result.clone());
+                            if code == 0 && step.status != StepStatus::Done {
+                                self.undo_stack.push((step_idx, step.status));
+                                step.status = StepStatus::Done;
+                                marked_done = true;
+                            }
+                        }
+                        if code == 0 {
+                            guide.push_message(
+                                OledRole::Sys,
+                                Some(step_id.clone()),
+                                format!("Step {:02} verified (exit 0, {ms}ms).", step_idx + 1),
+                            );
+                            all_done = guide.all_finished();
+                            if marked_done && all_done {
+                                let next_seq =
+                                    guide.handoff.as_ref().map(|h| h.sequence + 1).unwrap_or(1);
+                                guide.handoff = Some(HandoffEvent {
+                                    sequence: next_seq,
+                                    reason: HandoffReason::Completed,
+                                    step_id: Some(step_id.clone()),
+                                    message: Some("All steps verified and completed".to_string()),
+                                    timestamp: utc_now_iso(),
+                                });
+                            }
+                        } else {
+                            let snippet = first_output_snippet(&ev.result);
+                            let msg = if snippet.is_empty() {
+                                format!(
+                                    "Step {:02} verify failed (exit {code}). Press f to ask Claude to fix.",
+                                    step_idx + 1
+                                )
+                            } else {
+                                format!(
+                                    "Step {:02} verify failed (exit {code}): {snippet}. Press f to ask Claude to fix.",
+                                    step_idx + 1
+                                )
+                            };
+                            guide.push_message(OledRole::Fault, Some(step_id.clone()), msg);
+                        }
+                    }
+                    self.persist_guide();
+                    self.oled_follow = true;
+                    if code == 0 {
+                        if all_done {
+                            self.set_toast(
+                                format!("Step {:02} verified. All steps complete", step_idx + 1),
+                                ToastKind::Success,
+                            );
+                        } else if marked_done {
+                            self.set_toast(
+                                format!("Step {:02} verified ({ms}ms)", step_idx + 1),
+                                ToastKind::Success,
+                            );
+                        } else {
+                            self.set_toast(format!("Verify passed ({ms}ms)"), ToastKind::Success);
+                        }
+                    } else {
+                        if self.hw_mode == HwMode::Deck {
+                            self.hw_mode = HwMode::Coop;
+                        }
+                        self.set_toast(
+                            format!(
+                                "Fault E{code} on step {:02}. Press f to ask Claude",
+                                step_idx + 1
+                            ),
+                            ToastKind::Error,
+                        );
+                    }
+                }
+                RunKind::Block { label, .. } => {
+                    if let Some(ref mut guide) = self.guide {
+                        if let Some(step) = guide.steps.get_mut(step_idx) {
+                            step.last_output = Some(ev.result.clone());
+                        }
+                        if code != 0 {
+                            let snippet = first_output_snippet(&ev.result);
+                            let msg = if snippet.is_empty() {
+                                format!(
+                                    "Step {:02} command failed (exit {code}). Press f to ask Claude to fix.",
+                                    step_idx + 1
+                                )
+                            } else {
+                                format!(
+                                    "Step {:02} command failed (exit {code}): {snippet}. Press f to ask Claude to fix.",
+                                    step_idx + 1
+                                )
+                            };
+                            guide.push_message(OledRole::Fault, Some(step_id.clone()), msg);
+                        }
+                    }
+                    self.persist_guide();
+                    if code == 0 {
+                        self.set_toast(format!("{label} exited 0 ({ms}ms)"), ToastKind::Success);
+                    } else {
+                        if self.hw_mode == HwMode::Deck {
+                            self.hw_mode = HwMode::Coop;
+                        }
+                        self.oled_follow = true;
+                        self.set_toast(
+                            format!("{label} exited {code} ({ms}ms). Press f to ask Claude"),
+                            ToastKind::Error,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     pub fn poll_external_changes(&mut self) {
+        if self.last_poll_at.elapsed() < Duration::from_millis(250) {
+            return;
+        }
+        self.poll_external_changes_now();
+    }
+
+    pub fn poll_external_changes_now(&mut self) {
+        self.last_poll_at = Instant::now();
         if matches!(
             self.mode,
             Mode::InsertInput { .. }
                 | Mode::EditNote { .. }
-                | Mode::SendMessage { .. }
-                | Mode::CommandPalette { .. }
+                | Mode::GuidePicker { .. }
+                | Mode::ConfirmHandoff(_)
         ) {
             return;
         }
@@ -384,7 +777,7 @@ impl App {
                     let title = new_guide.title.clone();
                     self.switch_to_loaded_guide(new_guide);
                     self.last_sync_at = Some(Instant::now());
-                    self.set_toast(format!("✦ Loaded: {title}"), ToastKind::Info);
+                    self.set_toast(format!("Loaded: {title}"), ToastKind::Info);
                     return;
                 }
             }
@@ -395,7 +788,7 @@ impl App {
                 let title = new_guide.title.clone();
                 self.switch_to_loaded_guide(new_guide);
                 self.last_sync_at = Some(Instant::now());
-                self.set_toast(format!("✦ Loaded: {title}"), ToastKind::Info);
+                self.set_toast(format!("Loaded: {title}"), ToastKind::Info);
             }
             return;
         };
@@ -416,8 +809,17 @@ impl App {
                                 None => {
                                     added_count += 1;
                                     self.unread_agent_steps.insert(step.id.clone());
+                                    hydrate_step_output(step, &mut self.step_outputs);
                                 }
                                 Some(prev) => {
+                                    if step.verify != prev.verify {
+                                        if let Some(rt) = self.step_outputs.get_mut(&step.id) {
+                                            rt.clear_verify();
+                                        }
+                                    }
+                                    if step.last_output != prev.last_output {
+                                        hydrate_step_output(step, &mut self.step_outputs);
+                                    }
                                     if step.agent_note != prev.agent_note
                                         && step.agent_note.is_some()
                                     {
@@ -433,6 +835,7 @@ impl App {
 
                     let step_count = disk_guide.steps.len();
                     self.loaded_revision = disk_guide.revision;
+                    self.awaiting_agent_since = None;
                     self.guide = Some(disk_guide);
                     if step_count == 0 {
                         self.selected_step = 0;
@@ -444,16 +847,19 @@ impl App {
 
                     if let Some(step_num) = reply_step {
                         self.set_toast(
-                            format!("◆ Claude replied on Step {step_num}"),
+                            format!("Claude replied on step {:02}", step_num),
                             ToastKind::Info,
                         );
                     } else if added_count > 0 {
                         self.set_toast(
-                            format!("✦ Claude added {added_count} step(s)"),
+                            format!(
+                                "Claude added {added_count} step{}",
+                                if added_count == 1 { "" } else { "s" }
+                            ),
                             ToastKind::Info,
                         );
                     } else {
-                        self.set_toast("✦ Updated by agent", ToastKind::Info);
+                        self.set_toast("Updated by Claude", ToastKind::Info);
                     }
                 }
             }
@@ -461,13 +867,22 @@ impl App {
     }
 
     fn switch_to_loaded_guide(&mut self, guide: Guide) {
+        self.runner.cancel_active();
         self.loaded_revision = guide.revision;
         self.loaded_stamp = self.store.file_stamp(&guide.id);
         self.selected_step = first_unfinished_step(&guide).unwrap_or(0);
         self.selected_action = 0;
-        self.detail_scroll = 0;
+        self.deck_scroll = 0;
+        self.oled_scroll = 0;
+        self.oled_follow = true;
+        self.sidebar_scroll = 0;
         self.undo_stack.clear();
         self.unread_agent_steps.clear();
+        self.copied_values.clear();
+        self.opened_urls.clear();
+        self.step_outputs.clear();
+        hydrate_guide_outputs(&guide, &mut self.step_outputs);
+        self.awaiting_agent_since = None;
         self.started_at = Instant::now();
         self.guide = Some(guide);
     }
@@ -486,6 +901,13 @@ impl App {
         }
     }
 
+    fn save_ui_config(&self) {
+        let _ = self.store.save_config(&UiConfig {
+            theme: Some(self.theme_mode.key().to_string()),
+            hw_mode: Some(self.hw_mode.key().to_string()),
+        });
+    }
+
     pub fn handle_event(&mut self, event: Event) {
         match event {
             Event::Key(key) => self.handle_key(key),
@@ -498,26 +920,21 @@ impl App {
 
     fn handle_key(&mut self, key: KeyEvent) {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            self.runner.cancel_active();
             self.should_quit = true;
             return;
         }
 
-        match self.mode.clone() {
+        match &self.mode {
             Mode::Normal => self.handle_normal_key(key),
+            Mode::OledCompose => self.handle_oled_compose_key(key),
+            Mode::ConfirmHandoff(_) => self.handle_confirm_handoff_key(key),
             Mode::InsertInput { .. } => self.handle_insert_key(key),
             Mode::EditNote { .. } => self.handle_note_key(key),
-            Mode::SendMessage { .. } => self.handle_send_message_key(key),
             Mode::CommandPalette { .. } => self.handle_palette_key(key),
             Mode::Search { .. } => self.handle_search_key(key),
             Mode::GuidePicker { .. } => self.handle_picker_key(key),
-            Mode::Help => {
-                if matches!(
-                    key.code,
-                    KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Enter
-                ) {
-                    self.mode = Mode::Normal;
-                }
-            }
+            Mode::Help => self.handle_help_key(key),
         }
     }
 
@@ -535,15 +952,19 @@ impl App {
         if ctrl {
             match key.code {
                 KeyCode::Char('d') => {
-                    self.scroll_detail(self.half_page());
+                    self.scroll_active_pane(self.half_page());
                     return;
                 }
                 KeyCode::Char('u') => {
-                    self.scroll_detail(-self.half_page());
+                    self.scroll_active_pane(-self.half_page());
                     return;
                 }
                 KeyCode::Char('p') => {
                     self.open_guide_picker();
+                    return;
+                }
+                KeyCode::Char('x') => {
+                    self.cancel_active_run();
                     return;
                 }
                 _ => {}
@@ -551,41 +972,56 @@ impl App {
         }
 
         match key.code {
-            KeyCode::Char('q') => self.should_quit = true,
-            KeyCode::Char('?') => self.mode = Mode::Help,
+            KeyCode::Char('q') => {
+                self.runner.cancel_active();
+                self.should_quit = true;
+            }
+            KeyCode::Char('?') => {
+                self.help_scroll = 0;
+                self.mode = Mode::Help;
+            }
+            KeyCode::Esc => {
+                if self.runner.is_running() {
+                    self.cancel_active_run();
+                } else if self.focus == Focus::Oled && self.hw_mode != HwMode::Oled {
+                    self.focus = Focus::Deck;
+                }
+            }
+            KeyCode::Tab => self.set_hw_mode(self.hw_mode.next()),
+            KeyCode::BackTab => self.set_hw_mode(self.hw_mode.prev()),
             KeyCode::Char('g') => self.pending_g = true,
             KeyCode::Char('G') => self.jump_last(),
             KeyCode::Char('j') | KeyCode::Down => self.move_down(),
             KeyCode::Char('k') | KeyCode::Up => self.move_up(),
+            KeyCode::Char('{') => self.move_step_in_visible(-1),
+            KeyCode::Char('}') => self.move_step_in_visible(1),
             KeyCode::Char('h') | KeyCode::Left => {
                 if !self.zen_mode {
-                    self.focus = Focus::Steps;
+                    self.focus = Focus::Channels;
+                } else if self.focus == Focus::Oled && self.hw_mode != HwMode::Oled {
+                    self.focus = Focus::Deck;
                 }
             }
             KeyCode::Char('l') | KeyCode::Right => {
-                self.focus = Focus::Detail;
-                self.clamp_action_index();
-            }
-            KeyCode::Tab => {
-                if !self.zen_mode {
-                    self.focus = match self.focus {
-                        Focus::Steps => Focus::Detail,
-                        Focus::Detail => Focus::Steps,
-                    };
+                if self.hw_mode == HwMode::Oled {
+                    self.focus = Focus::Oled;
+                } else {
+                    self.focus = Focus::Deck;
                     self.clamp_action_index();
                 }
             }
-            KeyCode::Char('J') | KeyCode::PageDown => self.scroll_detail(4),
-            KeyCode::Char('K') | KeyCode::PageUp => self.scroll_detail(-4),
+            KeyCode::Char('J') | KeyCode::PageDown => self.scroll_active_pane(4),
+            KeyCode::Char('K') | KeyCode::PageUp => self.scroll_active_pane(-4),
             KeyCode::Char(' ') => self.toggle_current_done(),
             KeyCode::Enter => match self.focus {
-                Focus::Steps => self.toggle_current_done(),
-                Focus::Detail => self.activate_selected_item(),
+                Focus::Channels => self.toggle_current_done(),
+                Focus::Deck => self.activate_selected_item(),
+                Focus::Oled => self.focus_oled_composer(),
             },
             KeyCode::Char('s') => self.toggle_current_skipped(),
             KeyCode::Char('b') => self.open_note_modal(true),
             KeyCode::Char('n') => self.open_note_modal(false),
-            KeyCode::Char('m') => self.open_quick_message_modal(),
+            KeyCode::Char('m') => self.focus_oled_composer(),
             KeyCode::Char(':') => {
                 self.mode = Mode::CommandPalette {
                     buffer: String::new(),
@@ -598,8 +1034,9 @@ impl App {
             KeyCode::Char('Y') => self.copy_full_step(),
             KeyCode::Char('x') => self.run_focused_or_first_command(),
             KeyCode::Char('v') => self.run_step_verify(),
+            KeyCode::Char('f') => self.diagnose_current_fault(),
             KeyCode::Char('i') => self.enter_insert_mode(None),
-            KeyCode::Char('S') => self.send_handoff(None),
+            KeyCode::Char('S') => self.request_handoff(),
             KeyCode::Char('t') => self.cycle_theme(),
             KeyCode::Char('z') => self.toggle_zen_mode(),
             KeyCode::Char('/') => {
@@ -619,258 +1056,238 @@ impl App {
         }
     }
 
-    fn handle_insert_key(&mut self, key: KeyEvent) {
-        let Mode::InsertInput {
-            input_idx,
-            mut buffer,
-            mut cursor,
-            mut reveal,
-        } = self.mode.clone()
-        else {
+    fn handle_oled_compose_key(&mut self, key: KeyEvent) {
+        if self.oled_composer.apply_key(key) {
             return;
-        };
+        }
+        match key.code {
+            KeyCode::Up => self.scroll_oled(-1),
+            KeyCode::Down => self.scroll_oled(1),
+            KeyCode::PageUp => self.scroll_oled(-4),
+            KeyCode::PageDown => self.scroll_oled(4),
+            KeyCode::Esc => {
+                self.mode = Mode::Normal;
+            }
+            KeyCode::Enter => {
+                self.submit_oled_composer();
+            }
+            _ => {}
+        }
+    }
 
+    fn submit_oled_composer(&mut self) {
+        let msg = self.oled_composer.text.trim().to_string();
+        if msg.is_empty() {
+            self.mode = Mode::Normal;
+            self.set_toast("Type a message for Claude first", ToastKind::Info);
+            return;
+        }
+        self.oled_composer.clear();
+        self.mode = Mode::Normal;
+        self.commit_handoff(Some(msg));
+    }
+
+    fn handle_confirm_handoff_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char('a') | KeyCode::Enter => self.approve_pending_handoff(),
+            KeyCode::Char('d') | KeyCode::Esc => {
+                self.mode = Mode::Normal;
+                self.set_toast("Handoff cancelled", ToastKind::Warn);
+            }
+            KeyCode::Char('i') => {
+                self.mode = Mode::Normal;
+                self.jump_to_empty_input();
+            }
+            _ => {}
+        }
+    }
+
+    fn approve_pending_handoff(&mut self) {
+        let prev = std::mem::replace(&mut self.mode, Mode::Normal);
+        if let Mode::ConfirmHandoff(pending) = prev {
+            self.commit_handoff(pending.custom_message);
+        }
+    }
+
+    fn jump_to_empty_input(&mut self) {
+        let cur_empty = self
+            .current_step()
+            .and_then(|s| s.inputs.iter().position(|i| !i.has_value()));
+        if let Some(idx) = cur_empty {
+            self.enter_insert_mode(Some(idx));
+            return;
+        }
+        let any_empty = self.guide.as_ref().and_then(|g| {
+            g.steps.iter().enumerate().find_map(|(si, s)| {
+                s.inputs
+                    .iter()
+                    .position(|i| !i.has_value())
+                    .map(|ii| (si, ii))
+            })
+        });
+        if let Some((si, ii)) = any_empty {
+            self.select_step(si);
+            self.enter_insert_mode(Some(ii));
+        } else if self.current_step().is_some_and(|s| !s.inputs.is_empty()) {
+            self.enter_insert_mode(Some(0));
+        } else {
+            self.set_toast("All inputs are already filled", ToastKind::Info);
+        }
+    }
+
+    fn handle_insert_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && key.code == KeyCode::Char('r') {
+            if let Mode::InsertInput { ref mut reveal, .. } = self.mode {
+                *reveal = !*reveal;
+            }
+            return;
+        }
+
+        match key.code {
+            KeyCode::Esc | KeyCode::Enter => {
+                let prev = std::mem::replace(&mut self.mode, Mode::Normal);
+                if let Mode::InsertInput {
+                    input_idx, buffer, ..
+                } = prev
+                {
+                    self.save_input_value(input_idx, buffer);
+                }
+            }
+            KeyCode::Tab => {
+                let prev = std::mem::replace(&mut self.mode, Mode::Normal);
+                if let Mode::InsertInput {
+                    input_idx, buffer, ..
+                } = prev
+                {
+                    self.save_input_value(input_idx, buffer);
+                    let total_inputs = self.current_step().map(|s| s.inputs.len()).unwrap_or(0);
+                    if total_inputs > 1 {
+                        let next = (input_idx + 1) % total_inputs;
+                        self.enter_insert_mode(Some(next));
+                    }
+                }
+            }
+            KeyCode::BackTab => {
+                let prev = std::mem::replace(&mut self.mode, Mode::Normal);
+                if let Mode::InsertInput {
+                    input_idx, buffer, ..
+                } = prev
+                {
+                    self.save_input_value(input_idx, buffer);
+                    let total_inputs = self.current_step().map(|s| s.inputs.len()).unwrap_or(0);
+                    if total_inputs > 1 {
+                        let prev_idx = (input_idx + total_inputs - 1) % total_inputs;
+                        self.enter_insert_mode(Some(prev_idx));
+                    }
+                }
+            }
+            _ => {
+                if let Mode::InsertInput {
+                    ref mut buffer,
+                    ref mut cursor,
+                    ..
+                } = self.mode
+                {
+                    apply_line_edit_key(buffer, cursor, key);
+                }
+            }
+        }
+    }
+
+    fn handle_note_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => self.mode = Mode::Normal,
+            KeyCode::Enter => {
+                let prev = std::mem::replace(&mut self.mode, Mode::Normal);
+                if let Mode::EditNote {
+                    buffer,
+                    mark_blocked,
+                    ..
+                } = prev
+                {
+                    self.save_note_value(buffer, mark_blocked);
+                }
+            }
+            _ => {
+                if let Mode::EditNote {
+                    ref mut buffer,
+                    ref mut cursor,
+                    ..
+                } = self.mode
+                {
+                    apply_line_edit_key(buffer, cursor, key);
+                }
+            }
+        }
+    }
+
+    fn handle_palette_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Tab => {
+                if let Mode::CommandPalette {
+                    ref mut buffer,
+                    ref mut cursor,
+                } = self.mode
+                {
+                    if let Some((cmd, _)) = palette_suggestion(buffer) {
+                        *buffer = cmd.to_string();
+                        *cursor = buffer.len();
+                    }
+                }
+            }
+            KeyCode::Esc => self.mode = Mode::Normal,
+            KeyCode::Enter => {
+                let prev = std::mem::replace(&mut self.mode, Mode::Normal);
+                if let Mode::CommandPalette { buffer, .. } = prev {
+                    let cmd = buffer.trim().to_string();
+                    if !cmd.is_empty() {
+                        self.execute_palette_command(&cmd);
+                    }
+                }
+            }
+            _ => {
+                if let Mode::CommandPalette {
+                    ref mut buffer,
+                    ref mut cursor,
+                } = self.mode
+                {
+                    apply_line_edit_key(buffer, cursor, key);
+                }
+            }
+        }
+    }
+
+    fn handle_help_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl {
             match key.code {
-                KeyCode::Char('r') => {
-                    reveal = !reveal;
-                    self.mode = Mode::InsertInput {
-                        input_idx,
-                        buffer,
-                        cursor,
-                        reveal,
-                    };
-                    return;
-                }
-                KeyCode::Char('a') => {
-                    self.mode = Mode::InsertInput {
-                        input_idx,
-                        buffer,
-                        cursor: 0,
-                        reveal,
-                    };
-                    return;
-                }
-                KeyCode::Char('e') => {
-                    let len = buffer.len();
-                    self.mode = Mode::InsertInput {
-                        input_idx,
-                        buffer,
-                        cursor: len,
-                        reveal,
-                    };
+                KeyCode::Char('d') => {
+                    self.scroll_help(6);
                     return;
                 }
                 KeyCode::Char('u') => {
-                    buffer.drain(..cursor);
-                    self.mode = Mode::InsertInput {
-                        input_idx,
-                        buffer,
-                        cursor: 0,
-                        reveal,
-                    };
-                    return;
-                }
-                KeyCode::Char('w') => {
-                    let new_cursor = delete_prev_word(&mut buffer, cursor);
-                    self.mode = Mode::InsertInput {
-                        input_idx,
-                        buffer,
-                        cursor: new_cursor,
-                        reveal,
-                    };
+                    self.scroll_help(-6);
                     return;
                 }
                 _ => {}
             }
         }
-
         match key.code {
-            KeyCode::Esc | KeyCode::Enter => {
-                self.save_input_value(input_idx, buffer);
+            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Enter => {
                 self.mode = Mode::Normal;
             }
-            KeyCode::Tab => {
-                self.save_input_value(input_idx, buffer);
-                let total_inputs = self.current_step().map(|s| s.inputs.len()).unwrap_or(0);
-                if total_inputs > 1 {
-                    let next = (input_idx + 1) % total_inputs;
-                    self.mode = Mode::Normal;
-                    self.enter_insert_mode(Some(next));
-                } else {
-                    self.mode = Mode::Normal;
-                }
-            }
-            KeyCode::Left => {
-                cursor = prev_char_boundary(&buffer, cursor);
-                self.mode = Mode::InsertInput {
-                    input_idx,
-                    buffer,
-                    cursor,
-                    reveal,
-                };
-            }
-            KeyCode::Right => {
-                cursor = next_char_boundary(&buffer, cursor);
-                self.mode = Mode::InsertInput {
-                    input_idx,
-                    buffer,
-                    cursor,
-                    reveal,
-                };
-            }
-            KeyCode::Home => {
-                self.mode = Mode::InsertInput {
-                    input_idx,
-                    buffer,
-                    cursor: 0,
-                    reveal,
-                };
-            }
-            KeyCode::End => {
-                let len = buffer.len();
-                self.mode = Mode::InsertInput {
-                    input_idx,
-                    buffer,
-                    cursor: len,
-                    reveal,
-                };
-            }
-            KeyCode::Backspace => {
-                if cursor > 0 {
-                    let prev = prev_char_boundary(&buffer, cursor);
-                    buffer.drain(prev..cursor);
-                    cursor = prev;
-                }
-                self.mode = Mode::InsertInput {
-                    input_idx,
-                    buffer,
-                    cursor,
-                    reveal,
-                };
-            }
-            KeyCode::Delete => {
-                if cursor < buffer.len() {
-                    let next = next_char_boundary(&buffer, cursor);
-                    buffer.drain(cursor..next);
-                }
-                self.mode = Mode::InsertInput {
-                    input_idx,
-                    buffer,
-                    cursor,
-                    reveal,
-                };
-            }
-            KeyCode::Char(c) if !ctrl => {
-                buffer.insert(cursor, c);
-                cursor += c.len_utf8();
-                self.mode = Mode::InsertInput {
-                    input_idx,
-                    buffer,
-                    cursor,
-                    reveal,
-                };
-            }
+            KeyCode::Char('j') | KeyCode::Down => self.scroll_help(1),
+            KeyCode::Char('k') | KeyCode::Up => self.scroll_help(-1),
+            KeyCode::PageDown => self.scroll_help(6),
+            KeyCode::PageUp => self.scroll_help(-6),
             _ => {}
         }
     }
 
-    fn handle_note_key(&mut self, key: KeyEvent) {
-        let Mode::EditNote {
-            mut buffer,
-            mut cursor,
-            mark_blocked,
-        } = self.mode.clone()
-        else {
-            return;
-        };
-
-        if apply_line_edit_key(&mut buffer, &mut cursor, key) {
-            self.mode = Mode::EditNote {
-                buffer,
-                cursor,
-                mark_blocked,
-            };
-            return;
-        }
-
-        match key.code {
-            KeyCode::Esc => self.mode = Mode::Normal,
-            KeyCode::Enter => {
-                self.save_note_value(buffer, mark_blocked);
-                self.mode = Mode::Normal;
-            }
-            _ => {}
-        }
-    }
-
-    fn handle_send_message_key(&mut self, key: KeyEvent) {
-        let Mode::SendMessage {
-            mut buffer,
-            mut cursor,
-        } = self.mode.clone()
-        else {
-            return;
-        };
-
-        if apply_line_edit_key(&mut buffer, &mut cursor, key) {
-            self.mode = Mode::SendMessage { buffer, cursor };
-            return;
-        }
-
-        match key.code {
-            KeyCode::Esc => self.mode = Mode::Normal,
-            KeyCode::Enter => {
-                let msg = buffer.trim().to_string();
-                self.mode = Mode::Normal;
-                if msg.is_empty() {
-                    self.send_handoff(None);
-                } else {
-                    self.send_handoff(Some(msg));
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn handle_palette_key(&mut self, key: KeyEvent) {
-        let Mode::CommandPalette {
-            mut buffer,
-            mut cursor,
-        } = self.mode.clone()
-        else {
-            return;
-        };
-
-        if key.code == KeyCode::Tab {
-            if let Some((cmd, _)) = palette_suggestion(&buffer) {
-                let completed = cmd.to_string();
-                let len = completed.len();
-                self.mode = Mode::CommandPalette {
-                    buffer: completed,
-                    cursor: len,
-                };
-            }
-            return;
-        }
-
-        if apply_line_edit_key(&mut buffer, &mut cursor, key) {
-            self.mode = Mode::CommandPalette { buffer, cursor };
-            return;
-        }
-
-        match key.code {
-            KeyCode::Esc => self.mode = Mode::Normal,
-            KeyCode::Enter => {
-                let cmd = buffer.trim().to_string();
-                self.mode = Mode::Normal;
-                if !cmd.is_empty() {
-                    self.execute_palette_command(&cmd);
-                }
-            }
-            _ => {}
-        }
+    fn scroll_help(&mut self, delta: i32) {
+        let next = (self.help_scroll as i32 + delta).clamp(0, self.help_max_scroll as i32);
+        self.help_scroll = next as u16;
     }
 
     pub fn execute_palette_command(&mut self, raw: &str) {
@@ -879,12 +1296,11 @@ impl App {
             return;
         }
 
-        // Pure Vim `:3` jumps directly to step 3!
         if let Ok(one_based) = trimmed.parse::<usize>() {
             let total = self.guide.as_ref().map(|g| g.steps.len()).unwrap_or(0);
             if one_based >= 1 && one_based <= total {
                 self.select_step(one_based - 1);
-                self.set_toast(format!("Jumped to step {one_based}"), ToastKind::Info);
+                self.set_toast(format!("Jumped to step {:02}", one_based), ToastKind::Info);
             } else {
                 self.set_toast(
                     format!("Step {one_based} out of range (1..={total})"),
@@ -899,7 +1315,22 @@ impl App {
         let arg = parts.next().map(str::trim).unwrap_or("");
 
         match cmd.as_str() {
-            "q" | "quit" | "wq" | "x" => self.should_quit = true,
+            "q" | "quit" | "wq" | "x" => {
+                self.runner.cancel_active();
+                self.should_quit = true;
+            }
+            "deck" => self.set_hw_mode(HwMode::Deck),
+            "coop" | "co-op" => self.set_hw_mode(HwMode::Coop),
+            "oled" => self.set_hw_mode(HwMode::Oled),
+            "mode" => {
+                if arg.is_empty() {
+                    self.set_hw_mode(self.hw_mode.next());
+                } else if let Some(m) = HwMode::from_name(arg) {
+                    self.set_hw_mode(m);
+                } else {
+                    self.set_toast("Modes: deck, coop, oled", ToastKind::Warn);
+                }
+            }
             "done" | "d" => self.toggle_current_done(),
             "skip" => self.toggle_current_skipped(),
             "undo" | "u" => self.undo_last(),
@@ -919,13 +1350,15 @@ impl App {
             }
             "send" | "msg" | "handoff" => {
                 if arg.is_empty() {
-                    self.send_handoff(None);
+                    self.request_handoff();
                 } else {
-                    self.send_handoff(Some(arg.to_string()));
+                    self.commit_handoff(Some(arg.to_string()));
                 }
             }
             "run" => self.run_focused_or_first_command(),
             "verify" | "check" => self.run_step_verify(),
+            "fault" | "diagnose" => self.diagnose_current_fault(),
+            "cancel" => self.cancel_active_run(),
             "open" | "o" => self.open_focused_or_first_url(),
             "copy" | "y" => self.copy_focused_or_first_item(),
             "export" => self.export_guide_markdown(),
@@ -935,19 +1368,19 @@ impl App {
                 } else if let Some(mode) = ThemeMode::from_name(arg) {
                     self.apply_theme(mode);
                 } else {
-                    self.set_toast(
-                        "Themes: tokyo, catppuccin, rose, nord, mono, ansi",
-                        ToastKind::Warn,
-                    );
+                    self.set_toast("Faceplates: chalk, carbon, phosphor, ansi", ToastKind::Warn);
                 }
             }
             "zen" | "z" => self.toggle_zen_mode(),
             "guides" | "picker" | "p" => self.open_guide_picker(),
             "demo" => self.load_demo_guide(),
-            "help" | "h" => self.mode = Mode::Help,
+            "help" | "h" => {
+                self.help_scroll = 0;
+                self.mode = Mode::Help;
+            }
             _ => {
                 self.set_toast(
-                    format!("Unknown command :{cmd} (try :help, :theme, :send, :run, :zen)"),
+                    format!("Unknown command :{cmd} (try :help, :theme, :mode, :verify)"),
                     ToastKind::Warn,
                 );
             }
@@ -955,22 +1388,35 @@ impl App {
     }
 
     fn handle_search_key(&mut self, key: KeyEvent) {
-        let Mode::Search { mut query } = self.mode.clone() else {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl {
+            match key.code {
+                KeyCode::Char('u') => {
+                    if let Mode::Search { ref mut query } = self.mode {
+                        query.clear();
+                    }
+                    self.snap_to_first_visible();
+                }
+                KeyCode::Char('n') => self.move_step_in_visible(1),
+                KeyCode::Char('p') => self.move_step_in_visible(-1),
+                _ => {}
+            }
             return;
-        };
-
+        }
         match key.code {
             KeyCode::Esc | KeyCode::Enter => self.mode = Mode::Normal,
             KeyCode::Down => self.move_step_in_visible(1),
             KeyCode::Up => self.move_step_in_visible(-1),
             KeyCode::Backspace => {
-                query.pop();
-                self.mode = Mode::Search { query };
+                if let Mode::Search { ref mut query } = self.mode {
+                    query.pop();
+                }
                 self.snap_to_first_visible();
             }
             KeyCode::Char(c) => {
-                query.push(c);
-                self.mode = Mode::Search { query };
+                if let Mode::Search { ref mut query } = self.mode {
+                    query.push(c);
+                }
                 self.snap_to_first_visible();
             }
             _ => {}
@@ -978,34 +1424,37 @@ impl App {
     }
 
     fn handle_picker_key(&mut self, key: KeyEvent) {
-        let Mode::GuidePicker {
-            mut selected,
-            guides,
-        } = self.mode.clone()
-        else {
-            return;
-        };
-
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => self.mode = Mode::Normal,
             KeyCode::Char('j') | KeyCode::Down => {
-                if !guides.is_empty() {
-                    selected = (selected + 1).min(guides.len() - 1);
+                if let Mode::GuidePicker {
+                    ref mut selected,
+                    ref guides,
+                } = self.mode
+                {
+                    if !guides.is_empty() {
+                        *selected = (*selected + 1).min(guides.len() - 1);
+                    }
                 }
-                self.mode = Mode::GuidePicker { selected, guides };
             }
             KeyCode::Char('k') | KeyCode::Up => {
-                selected = selected.saturating_sub(1);
-                self.mode = Mode::GuidePicker { selected, guides };
+                if let Mode::GuidePicker {
+                    ref mut selected, ..
+                } = self.mode
+                {
+                    *selected = selected.saturating_sub(1);
+                }
             }
             KeyCode::Enter => {
-                if let Some(chosen) = guides.get(selected).cloned() {
-                    let _ = self.store.set_current(&chosen.id);
-                    let title = chosen.title.clone();
-                    self.switch_to_loaded_guide(chosen);
-                    self.set_toast(format!("Switched to: {title}"), ToastKind::Info);
+                let prev = std::mem::replace(&mut self.mode, Mode::Normal);
+                if let Mode::GuidePicker { selected, guides } = prev {
+                    if let Some(chosen) = guides.into_iter().nth(selected) {
+                        let _ = self.store.set_current(&chosen.id);
+                        let title = chosen.title.clone();
+                        self.switch_to_loaded_guide(chosen);
+                        self.set_toast(format!("Switched to: {title}"), ToastKind::Info);
+                    }
                 }
-                self.mode = Mode::Normal;
             }
             _ => {}
         }
@@ -1014,12 +1463,15 @@ impl App {
     fn handle_paste(&mut self, text: String) {
         let clean = text.trim_matches(['\r', '\n']).replace(['\r', '\n'], " ");
         match &mut self.mode {
+            Mode::OledCompose => {
+                self.oled_composer.insert_str(&clean);
+            }
             Mode::InsertInput { buffer, cursor, .. }
             | Mode::EditNote { buffer, cursor, .. }
-            | Mode::SendMessage { buffer, cursor }
             | Mode::CommandPalette { buffer, cursor } => {
-                buffer.insert_str(*cursor, &clean);
-                *cursor += clean.len();
+                let cur = (*cursor).min(buffer.len());
+                buffer.insert_str(cur, &clean);
+                *cursor = cur + clean.len();
             }
             Mode::Search { query } => {
                 query.push_str(&clean);
@@ -1039,78 +1491,235 @@ impl App {
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 self.hover_pos = Some((col, row));
-                for hit in self.hits.iter().rev() {
-                    if hit.contains(col, row) {
-                        let action = hit.action.clone();
+                let matched = self
+                    .hits
+                    .iter()
+                    .rev()
+                    .find(|h| h.contains(col, row))
+                    .map(|h| h.action.clone());
+
+                if matches!(self.mode, Mode::InsertInput { .. }) {
+                    let prev = std::mem::replace(&mut self.mode, Mode::Normal);
+                    if let Mode::InsertInput {
+                        input_idx, buffer, ..
+                    } = prev
+                    {
+                        self.save_input_value(input_idx, buffer);
+                    }
+                    if let Some(action) = matched {
                         self.dispatch_hit(action);
-                        return;
+                    }
+                    return;
+                }
+
+                if self.mode == Mode::OledCompose {
+                    match matched {
+                        Some(HitAction::SubmitOledCompose) => self.submit_oled_composer(),
+                        Some(HitAction::FocusOledCompose) => {}
+                        Some(action) => {
+                            self.mode = Mode::Normal;
+                            self.dispatch_hit(action);
+                        }
+                        None => {
+                            self.mode = Mode::Normal;
+                        }
+                    }
+                    return;
+                }
+
+                if matches!(self.mode, Mode::ConfirmHandoff(_)) {
+                    match matched {
+                        Some(HitAction::ApproveHandoff) => self.approve_pending_handoff(),
+                        Some(HitAction::CancelHandoff) => {
+                            self.mode = Mode::Normal;
+                            self.set_toast("Handoff cancelled", ToastKind::Warn);
+                        }
+                        Some(HitAction::EditMissingInput) => {
+                            self.mode = Mode::Normal;
+                            self.jump_to_empty_input();
+                        }
+                        Some(HitAction::EditInput(idx)) => {
+                            self.mode = Mode::Normal;
+                            self.enter_insert_mode(Some(idx));
+                        }
+                        Some(action) => {
+                            self.mode = Mode::Normal;
+                            self.dispatch_hit(action);
+                        }
+                        None => {
+                            self.mode = Mode::Normal;
+                        }
+                    }
+                    return;
+                }
+
+                if matches!(self.mode, Mode::Search { .. } | Mode::CommandPalette { .. }) {
+                    self.mode = Mode::Normal;
+                    if let Some(action) = matched {
+                        self.dispatch_hit(action);
+                    }
+                    return;
+                }
+
+                if let Some(action) = matched {
+                    self.dispatch_hit(action);
+                }
+            }
+            MouseEventKind::ScrollDown => self.handle_scroll(col, row, 1),
+            MouseEventKind::ScrollUp => self.handle_scroll(col, row, -1),
+            _ => {}
+        }
+    }
+
+    fn handle_scroll(&mut self, col: u16, row: u16, dir: i32) {
+        match &mut self.mode {
+            Mode::Help => {
+                self.scroll_help(dir * 2);
+                return;
+            }
+            Mode::GuidePicker { selected, guides } => {
+                if !guides.is_empty() {
+                    if dir > 0 {
+                        *selected = (*selected + 1).min(guides.len() - 1);
+                    } else {
+                        *selected = selected.saturating_sub(1);
                     }
                 }
+                return;
             }
-            MouseEventKind::ScrollDown => {
-                if rect_contains(self.sidebar_rect, col, row) {
-                    self.move_step_in_visible(1);
-                } else {
-                    self.scroll_detail(3);
-                }
-            }
-            MouseEventKind::ScrollUp => {
-                if rect_contains(self.sidebar_rect, col, row) {
-                    self.move_step_in_visible(-1);
-                } else {
-                    self.scroll_detail(-3);
-                }
+            Mode::EditNote { .. } => {
+                return;
             }
             _ => {}
+        }
+
+        if rect_contains(self.channels_rect, col, row) {
+            let vis_len = self.visible_step_indices().len();
+            let cap = self.channels_visible_cards;
+            if cap > 0 && vis_len > cap {
+                let max_sb = vis_len.saturating_sub(cap) as u16;
+                let next = (self.sidebar_scroll as i32 + dir).clamp(0, max_sb as i32) as u16;
+                self.sidebar_scroll = next;
+            } else {
+                self.move_step_in_visible(dir as isize);
+            }
+        } else if rect_contains(self.oled_rect, col, row) {
+            self.scroll_oled(dir * 3);
+        } else if rect_contains(self.deck_rect, col, row) {
+            self.scroll_deck(dir * 3);
+        } else if self.hw_mode == HwMode::Oled {
+            self.scroll_oled(dir * 3);
+        } else {
+            self.scroll_deck(dir * 3);
         }
     }
 
     pub fn dispatch_hit(&mut self, action: HitAction) {
         match action {
+            HitAction::Noop => {}
             HitAction::SelectStep(idx) => {
                 self.select_step(idx);
-                self.focus = Focus::Steps;
+                if !self.zen_mode {
+                    self.focus = Focus::Channels;
+                }
             }
-            HitAction::FocusSteps => self.focus = Focus::Steps,
-            HitAction::FocusDetail => self.focus = Focus::Detail,
-            HitAction::OpenUrl(url) => self.trigger_open_url(&url),
+            HitAction::StepPrev => self.move_step_in_visible(-1),
+            HitAction::StepNext => self.move_step_in_visible(1),
+            HitAction::FocusChannels => {
+                if !self.zen_mode {
+                    self.focus = Focus::Channels;
+                }
+            }
+            HitAction::FocusDeck => self.focus = Focus::Deck,
+            HitAction::FocusOled => self.focus = Focus::Oled,
+            HitAction::SetHwMode(m) => self.set_hw_mode(m),
+            HitAction::OpenUrl { label, url } => self.trigger_open_url(&label, &url),
             HitAction::CopyText { label, text } => self.trigger_copy(&label, &text),
-            HitAction::RunCommand {
+            HitAction::RunBlock {
+                block_idx,
                 label,
                 command,
-                is_verify,
-            } => self.execute_step_command(&label, &command, is_verify),
+            } => self.start_block_run(block_idx, &label, &command),
+            HitAction::RunVerify => self.run_step_verify(),
+            HitAction::CancelRun => self.cancel_active_run(),
+            HitAction::DiagnoseFault => self.diagnose_current_fault(),
             HitAction::EditInput(idx) => self.enter_insert_mode(Some(idx)),
             HitAction::ToggleDone => self.toggle_current_done(),
-            HitAction::ToggleSkip => self.toggle_current_skipped(),
             HitAction::OpenBlockerNote => self.open_note_modal(true),
             HitAction::OpenNote => self.open_note_modal(false),
-            HitAction::OpenQuickMessage => self.open_quick_message_modal(),
-            HitAction::SendHandoff => self.send_handoff(None),
+            HitAction::FocusOledCompose => self.focus_oled_composer(),
+            HitAction::SubmitOledCompose => self.submit_oled_composer(),
+            HitAction::RequestHandoff => self.request_handoff(),
+            HitAction::ApproveHandoff => self.approve_pending_handoff(),
+            HitAction::CancelHandoff => {
+                self.mode = Mode::Normal;
+                self.set_toast("Handoff cancelled", ToastKind::Warn);
+            }
+            HitAction::EditMissingInput => {
+                self.mode = Mode::Normal;
+                self.jump_to_empty_input();
+            }
             HitAction::CycleTheme => self.cycle_theme(),
             HitAction::ToggleZen => self.toggle_zen_mode(),
             HitAction::ToggleHelp => {
-                self.mode = if self.mode == Mode::Help {
-                    Mode::Normal
+                if self.mode == Mode::Help {
+                    self.mode = Mode::Normal;
                 } else {
-                    Mode::Help
-                };
+                    self.help_scroll = 0;
+                    self.mode = Mode::Help;
+                }
             }
             HitAction::OpenGuidePicker => self.open_guide_picker(),
             HitAction::SelectPickerGuide(idx) => {
-                if let Mode::GuidePicker { guides, .. } = &self.mode {
-                    if let Some(chosen) = guides.get(idx).cloned() {
+                let prev = std::mem::replace(&mut self.mode, Mode::Normal);
+                if let Mode::GuidePicker { guides, .. } = prev {
+                    if let Some(chosen) = guides.into_iter().nth(idx) {
                         let _ = self.store.set_current(&chosen.id);
                         let title = chosen.title.clone();
                         self.switch_to_loaded_guide(chosen);
                         self.set_toast(format!("Switched to: {title}"), ToastKind::Info);
                     }
                 }
-                self.mode = Mode::Normal;
             }
             HitAction::CloseModal => self.mode = Mode::Normal,
             HitAction::LoadDemo => self.load_demo_guide(),
         }
+    }
+
+    pub fn set_hw_mode(&mut self, mode: HwMode) {
+        self.hw_mode = mode;
+        match mode {
+            HwMode::Deck => {
+                if self.focus == Focus::Oled {
+                    self.focus = Focus::Deck;
+                }
+            }
+            HwMode::Coop => {
+                if self.zen_mode && self.focus == Focus::Channels {
+                    self.focus = Focus::Deck;
+                }
+            }
+            HwMode::Oled => {
+                if self.focus == Focus::Deck || self.zen_mode {
+                    self.focus = Focus::Oled;
+                }
+            }
+        }
+        self.save_ui_config();
+        self.set_toast(format!("Mode: {}", mode.label()), ToastKind::Info);
+    }
+
+    fn focus_oled_composer(&mut self) {
+        if self.guide.is_none() {
+            self.set_toast("No active guide", ToastKind::Warn);
+            return;
+        }
+        if self.hw_mode == HwMode::Deck {
+            self.hw_mode = HwMode::Coop;
+        }
+        self.focus = Focus::Oled;
+        self.oled_follow = true;
+        self.mode = Mode::OledCompose;
     }
 
     fn select_step(&mut self, idx: usize) {
@@ -1127,67 +1736,100 @@ impl App {
             if idx != self.selected_step {
                 self.selected_step = idx;
                 self.selected_action = 0;
-                self.detail_scroll = 0;
+                self.deck_scroll = 0;
             }
+            self.ensure_selected_channel_visible();
+        }
+    }
+
+    pub fn ensure_selected_channel_visible(&mut self) {
+        let vis = self.visible_step_indices();
+        if vis.is_empty() {
+            self.sidebar_scroll = 0;
+            return;
+        }
+        let max_cards = self.channels_visible_cards.max(1);
+        let vis_pos = vis
+            .iter()
+            .position(|&i| i == self.selected_step)
+            .unwrap_or(0);
+        if (vis_pos as u16) < self.sidebar_scroll {
+            self.sidebar_scroll = vis_pos as u16;
+        } else if vis_pos >= (self.sidebar_scroll as usize) + max_cards {
+            self.sidebar_scroll = vis_pos.saturating_sub(max_cards.saturating_sub(1)) as u16;
+        }
+        let max_scroll = vis.len().saturating_sub(max_cards) as u16;
+        if self.sidebar_scroll > max_scroll {
+            self.sidebar_scroll = max_scroll;
         }
     }
 
     fn move_down(&mut self) {
         match self.focus {
-            Focus::Steps => self.move_step_in_visible(1),
-            Focus::Detail => {
+            Focus::Channels => self.move_step_in_visible(1),
+            Focus::Deck => {
                 let count = self.current_action_items().len();
                 if count > 0 && self.selected_action + 1 < count {
                     self.selected_action += 1;
                     self.ensure_selected_action_visible();
                 } else {
-                    self.scroll_detail(2);
+                    self.scroll_deck(2);
                 }
             }
+            Focus::Oled => self.scroll_oled(2),
         }
     }
 
     fn move_up(&mut self) {
         match self.focus {
-            Focus::Steps => self.move_step_in_visible(-1),
-            Focus::Detail => {
+            Focus::Channels => self.move_step_in_visible(-1),
+            Focus::Deck => {
                 if self.selected_action > 0 {
                     self.selected_action -= 1;
                     self.ensure_selected_action_visible();
                 } else {
-                    self.scroll_detail(-2);
+                    self.scroll_deck(-2);
                 }
             }
+            Focus::Oled => self.scroll_oled(-2),
         }
     }
 
     fn jump_first(&mut self) {
         match self.focus {
-            Focus::Steps => {
+            Focus::Channels => {
                 if let Some(&first) = self.visible_step_indices().first() {
                     self.select_step(first);
                 }
             }
-            Focus::Detail => {
+            Focus::Deck => {
                 self.selected_action = 0;
-                self.detail_scroll = 0;
+                self.deck_scroll = 0;
+            }
+            Focus::Oled => {
+                self.oled_scroll = 0;
+                self.oled_follow = self.oled_max_scroll == 0;
             }
         }
     }
 
     fn jump_last(&mut self) {
         match self.focus {
-            Focus::Steps => {
+            Focus::Channels => {
                 if let Some(&last) = self.visible_step_indices().last() {
                     self.select_step(last);
                 }
             }
-            Focus::Detail => {
+            Focus::Deck => {
                 let count = self.current_action_items().len();
                 if count > 0 {
                     self.selected_action = count - 1;
                 }
-                self.detail_scroll = self.detail_max_scroll;
+                self.deck_scroll = self.deck_max_scroll;
+            }
+            Focus::Oled => {
+                self.oled_scroll = self.oled_max_scroll;
+                self.oled_follow = true;
             }
         }
     }
@@ -1213,26 +1855,44 @@ impl App {
     }
 
     fn half_page(&self) -> i32 {
-        (self.detail_viewport_h / 2).max(3) as i32
+        let h = match self.focus {
+            Focus::Oled => self.oled_viewport_h,
+            _ => self.deck_viewport_h,
+        };
+        (h / 2).max(3) as i32
     }
 
-    fn scroll_detail(&mut self, delta: i32) {
-        let next = (self.detail_scroll as i32 + delta).clamp(0, self.detail_max_scroll as i32);
-        self.detail_scroll = next as u16;
+    fn scroll_active_pane(&mut self, delta: i32) {
+        if self.focus == Focus::Oled || self.hw_mode == HwMode::Oled {
+            self.scroll_oled(delta);
+        } else {
+            self.scroll_deck(delta);
+        }
+    }
+
+    fn scroll_deck(&mut self, delta: i32) {
+        let next = (self.deck_scroll as i32 + delta).clamp(0, self.deck_max_scroll as i32);
+        self.deck_scroll = next as u16;
+    }
+
+    fn scroll_oled(&mut self, delta: i32) {
+        let next = (self.oled_scroll as i32 + delta).clamp(0, self.oled_max_scroll as i32) as u16;
+        self.oled_scroll = next;
+        self.oled_follow = next >= self.oled_max_scroll;
     }
 
     fn ensure_selected_action_visible(&mut self) {
         let Some(&(start, end)) = self.action_line_ranges.get(self.selected_action) else {
             return;
         };
-        let top = self.detail_scroll;
-        let bottom = self.detail_scroll.saturating_add(self.detail_viewport_h);
+        let top = self.deck_scroll;
+        let bottom = self.deck_scroll.saturating_add(self.deck_viewport_h);
         if start < top {
-            self.detail_scroll = start;
-        } else if end > bottom && self.detail_viewport_h > 0 {
-            self.detail_scroll = end
-                .saturating_sub(self.detail_viewport_h)
-                .min(self.detail_max_scroll);
+            self.deck_scroll = start;
+        } else if end > bottom && self.deck_viewport_h > 0 {
+            self.deck_scroll = end
+                .saturating_sub(self.deck_viewport_h)
+                .min(self.deck_max_scroll);
         }
     }
 
@@ -1258,11 +1918,9 @@ impl App {
         };
         self.theme_mode = resolved;
         self.theme = Theme::from_mode(resolved);
-        let _ = self.store.save_config(&UiConfig {
-            theme: Some(resolved.key().to_string()),
-        });
+        self.save_ui_config();
         self.set_toast(
-            format!("◐ Theme: {}", resolved.display_name()),
+            format!("Faceplate: {}", resolved.display_name()),
             ToastKind::Info,
         );
     }
@@ -1270,13 +1928,14 @@ impl App {
     fn toggle_zen_mode(&mut self) {
         self.zen_mode = !self.zen_mode;
         if self.zen_mode {
-            self.focus = Focus::Detail;
-            self.set_toast(
-                "◫ Zen mode on (press z to restore sidebar)",
-                ToastKind::Info,
-            );
+            self.focus = if self.hw_mode == HwMode::Oled {
+                Focus::Oled
+            } else {
+                Focus::Deck
+            };
+            self.set_toast("Zen mode on (press z to restore channels)", ToastKind::Info);
         } else {
-            self.set_toast("◫ Sidebar restored", ToastKind::Info);
+            self.set_toast("Channel strip restored", ToastKind::Info);
         }
     }
 
@@ -1297,6 +1956,7 @@ impl App {
         };
         step.status = next_status;
         let step_num = self.selected_step + 1;
+        let step_id = step.id.clone();
 
         let all_done = guide.all_finished();
         if all_done {
@@ -1304,23 +1964,31 @@ impl App {
             guide.handoff = Some(HandoffEvent {
                 sequence: next_seq,
                 reason: HandoffReason::Completed,
-                step_id: Some(guide.steps[self.selected_step].id.clone()),
+                step_id: Some(step_id.clone()),
                 message: Some("All steps completed".to_string()),
                 timestamp: utc_now_iso(),
             });
+            guide.push_message(
+                OledRole::Sys,
+                Some(step_id),
+                format!("All {} steps complete.", guide.steps.len()),
+            );
         }
 
         self.persist_guide();
 
         if all_done {
             self.set_toast(
-                "✦ All steps complete! Press S to hand off to Claude",
+                "All steps complete. Press S to hand off to Claude",
                 ToastKind::Success,
             );
         } else if next_status == StepStatus::Done {
-            self.set_toast(format!("✓ Step {step_num} marked done"), ToastKind::Success);
+            self.set_toast(
+                format!("Step {:02} marked done", step_num),
+                ToastKind::Success,
+            );
         } else {
-            self.set_toast(format!("○ Step {step_num} reopened"), ToastKind::Info);
+            self.set_toast(format!("Step {:02} reopened", step_num), ToastKind::Info);
         }
     }
 
@@ -1346,9 +2014,9 @@ impl App {
 
         self.set_toast(
             if next_status == StepStatus::Skipped {
-                format!("⊘ Step {step_num} skipped")
+                format!("Step {:02} skipped", step_num)
             } else {
-                format!("○ Step {step_num} reopened")
+                format!("Step {:02} reopened", step_num)
             },
             ToastKind::Info,
         );
@@ -1366,7 +2034,7 @@ impl App {
             step.status = prev_status;
             self.persist_guide();
             self.set_toast(
-                format!("Restored step {} → {}", idx + 1, prev_status),
+                format!("Restored step {:02} to {}", idx + 1, prev_status),
                 ToastKind::Info,
             );
         }
@@ -1382,17 +2050,6 @@ impl App {
             buffer: existing,
             cursor,
             mark_blocked,
-        };
-    }
-
-    fn open_quick_message_modal(&mut self) {
-        if self.guide.is_none() {
-            self.set_toast("No active guide", ToastKind::Warn);
-            return;
-        }
-        self.mode = Mode::SendMessage {
-            buffer: String::new(),
-            cursor: 0,
         };
     }
 
@@ -1416,22 +2073,36 @@ impl App {
             step.status = StepStatus::Blocked;
             let next_seq = guide.handoff.as_ref().map(|h| h.sequence + 1).unwrap_or(1);
             let step_id = step.id.clone();
+            let reason_text = if trimmed.is_empty() {
+                "Step marked blocked".to_string()
+            } else {
+                trimmed
+            };
             guide.handoff = Some(HandoffEvent {
                 sequence: next_seq,
                 reason: HandoffReason::Blocked,
-                step_id: Some(step_id),
-                message: if trimmed.is_empty() {
-                    Some("Step marked blocked".to_string())
-                } else {
-                    Some(trimmed)
-                },
+                step_id: Some(step_id.clone()),
+                message: Some(reason_text.clone()),
                 timestamp: utc_now_iso(),
             });
+            guide.push_message(
+                OledRole::User,
+                Some(step_id),
+                format!(
+                    "Blocked on step {:02}: {reason_text}",
+                    self.selected_step + 1
+                ),
+            );
+            if self.hw_mode == HwMode::Deck {
+                self.hw_mode = HwMode::Coop;
+            }
+            self.awaiting_agent_since = Some(Instant::now());
+            self.oled_follow = true;
             self.persist_guide();
-            self.set_toast("! Marked blocked & alerted Claude", ToastKind::Warn);
+            self.set_toast("Marked blocked and alerted Claude", ToastKind::Warn);
         } else {
             self.persist_guide();
-            self.set_toast("✓ Note saved", ToastKind::Success);
+            self.set_toast("Note saved", ToastKind::Success);
         }
     }
 
@@ -1441,7 +2112,7 @@ impl App {
         };
         if step.inputs.is_empty() {
             self.set_toast(
-                "No input fields in this step (press n for a note or m to message Claude)",
+                "No inputs on this channel (press n for note or m to message Claude)",
                 ToastKind::Info,
             );
             return;
@@ -1482,8 +2153,16 @@ impl App {
         } else {
             Some(buffer)
         };
+        let all_filled = step.inputs.iter().all(|i| i.has_value());
         self.persist_guide();
-        self.set_toast(format!("✓ Saved {label}"), ToastKind::Success);
+        if all_filled {
+            self.set_toast(
+                format!("Saved {label}. Press S to send to Claude"),
+                ToastKind::Success,
+            );
+        } else {
+            self.set_toast(format!("Saved {label}"), ToastKind::Success);
+        }
     }
 
     fn activate_selected_item(&mut self) {
@@ -1506,24 +2185,34 @@ impl App {
 
     fn execute_action_item(&mut self, item: ActionItem) {
         match item {
-            ActionItem::Url { url, .. } => self.trigger_open_url(&url),
+            ActionItem::Url { label, url, .. } => {
+                let name = label.unwrap_or_else(|| "URL".to_string());
+                self.trigger_open_url(&name, &url);
+            }
             ActionItem::Field { label, value, .. } => self.trigger_copy(&label, &value),
+            ActionItem::Input { input_idx, .. } => self.enter_insert_mode(Some(input_idx)),
             ActionItem::CopyBlock {
+                block_idx,
                 kind,
                 label,
                 content,
                 ..
             } => {
                 let name = label.unwrap_or_else(|| kind.label().to_string());
-                self.trigger_copy(&name, &content);
+                if kind == CopyKind::Command {
+                    self.start_block_run(block_idx, &name, &content);
+                } else {
+                    self.trigger_copy(&name, &content);
+                }
             }
-            ActionItem::Input { input_idx, .. } => self.enter_insert_mode(Some(input_idx)),
+            ActionItem::Verify { .. } => self.run_step_verify(),
         }
     }
 
     fn run_focused_or_first_command(&mut self) {
         let items = self.current_action_items();
         if let Some(ActionItem::CopyBlock {
+            block_idx,
             kind: CopyKind::Command,
             label,
             content,
@@ -1532,11 +2221,12 @@ impl App {
         {
             let lbl = label.clone().unwrap_or_else(|| "Command".to_string());
             let cmd = content.clone();
-            self.execute_step_command(&lbl, &cmd, false);
+            self.start_block_run(*block_idx, &lbl, &cmd);
             return;
         }
         for item in items {
             if let ActionItem::CopyBlock {
+                block_idx,
                 kind: CopyKind::Command,
                 label,
                 content,
@@ -1544,92 +2234,151 @@ impl App {
             } = item
             {
                 let lbl = label.unwrap_or_else(|| "Command".to_string());
-                self.execute_step_command(&lbl, &content, false);
+                self.start_block_run(block_idx, &lbl, &content);
                 return;
             }
         }
-        if let Some(verify) = self.current_step().and_then(|s| s.verify.clone()) {
-            self.execute_step_command("Verify", &verify, true);
+        if self
+            .current_step()
+            .and_then(|s| s.verify.as_ref())
+            .is_some()
+        {
+            self.run_step_verify();
             return;
         }
-        self.set_toast("No runnable command in this step", ToastKind::Warn);
+        self.set_toast("No runnable command on this channel", ToastKind::Warn);
     }
 
     fn run_step_verify(&mut self) {
-        let Some(verify) = self.current_step().and_then(|s| s.verify.clone()) else {
+        let Some((step_id, verify_cmd)) = self
+            .current_step()
+            .and_then(|s| s.verify.clone().map(|v| (s.id.clone(), v)))
+        else {
             self.set_toast(
-                "No verify check on this step (press x to run a command)",
+                "No verify check on this channel (press x to run a command)",
                 ToastKind::Info,
             );
             return;
         };
-        self.execute_step_command("Verify", &verify, true);
-    }
-
-    fn execute_step_command(&mut self, label: &str, cmd: &str, is_verify: bool) {
         let cwd = self.guide.as_ref().and_then(|g| g.cwd.clone());
-        let result = run_shell_command(cmd, cwd.as_deref(), 15);
-        let code = result.exit_code;
-        let ms = result.duration_ms;
-
-        let mut marked_done = false;
-        if let Some(ref mut guide) = self.guide {
-            if let Some(step) = guide.steps.get_mut(self.selected_step) {
-                step.last_output = Some(result);
-                if is_verify && code == 0 && step.status != StepStatus::Done {
-                    self.undo_stack.push((self.selected_step, step.status));
-                    step.status = StepStatus::Done;
-                    marked_done = true;
-                }
-            }
-            if marked_done && guide.all_finished() {
-                let next_seq = guide.handoff.as_ref().map(|h| h.sequence + 1).unwrap_or(1);
-                guide.handoff = Some(HandoffEvent {
-                    sequence: next_seq,
-                    reason: HandoffReason::Completed,
-                    step_id: Some(guide.steps[self.selected_step].id.clone()),
-                    message: Some("All steps verified & completed".to_string()),
-                    timestamp: utc_now_iso(),
-                });
-            }
-        }
-        self.persist_guide();
-
-        if code == 0 {
-            if marked_done {
-                self.set_toast(
-                    format!("✓ Verified ({ms}ms) — step marked done!"),
-                    ToastKind::Success,
-                );
-            } else {
-                self.set_toast(
-                    format!("✓ {label} exited 0 ({ms}ms) — output saved for Claude"),
-                    ToastKind::Success,
-                );
-            }
+        let target = RunTarget {
+            step_id,
+            kind: RunKind::Verify,
+            command: verify_cmd,
+        };
+        if self.runner.start(target, cwd, 15).is_some() {
+            self.set_toast("Running verify check… (Esc to cancel)", ToastKind::Info);
         } else {
             self.set_toast(
-                format!("! {label} exited {code} ({ms}ms) — press S to send output to Claude"),
+                "Another command is already running (Esc to cancel)",
                 ToastKind::Warn,
             );
         }
     }
 
+    fn start_block_run(&mut self, block_idx: usize, label: &str, command: &str) {
+        let Some(step_id) = self.current_step().map(|s| s.id.clone()) else {
+            return;
+        };
+        let cwd = self.guide.as_ref().and_then(|g| g.cwd.clone());
+        let target = RunTarget {
+            step_id,
+            kind: RunKind::Block {
+                block_idx,
+                label: label.to_string(),
+            },
+            command: command.to_string(),
+        };
+        if self.runner.start(target, cwd, 15).is_some() {
+            self.set_toast(format!("Running {label}… (Esc to cancel)"), ToastKind::Info);
+        } else {
+            self.set_toast(
+                "Another command is already running (Esc to cancel)",
+                ToastKind::Warn,
+            );
+        }
+    }
+
+    fn cancel_active_run(&mut self) {
+        if self.runner.cancel_active() {
+            self.set_toast("Cancelling running command…", ToastKind::Warn);
+        } else {
+            self.set_toast("No command is currently running", ToastKind::Info);
+        }
+    }
+
+    fn diagnose_current_fault(&mut self) {
+        let Some(step) = self.current_step().cloned() else {
+            return;
+        };
+        let failed = latest_failed_output(&step, self.step_outputs.get(&step.id)).cloned();
+
+        let Some(res) = failed else {
+            let other_fault = self.guide.as_ref().and_then(|g| {
+                g.steps.iter().enumerate().find_map(|(idx, s)| {
+                    (idx != self.selected_step
+                        && step_fault_code(s, self.step_outputs.get(&s.id)).is_some())
+                    .then_some(idx + 1)
+                })
+            });
+            if let Some(other_num) = other_fault {
+                self.set_toast(
+                    format!(
+                        "No fault on step {:02} (active fault on step {:02})",
+                        self.selected_step + 1,
+                        other_num
+                    ),
+                    ToastKind::Info,
+                );
+            } else {
+                self.set_toast("No failed output on this channel", ToastKind::Info);
+            }
+            return;
+        };
+
+        if self.hw_mode == HwMode::Deck {
+            self.hw_mode = HwMode::Coop;
+        }
+        let snippet = first_output_snippet(&res);
+        let msg = if snippet.is_empty() {
+            format!(
+                "Diagnose step {:02} ({}) exit {}: {}",
+                self.selected_step + 1,
+                step.title,
+                res.exit_code,
+                truncate_mid(&res.command, 60)
+            )
+        } else {
+            format!(
+                "Diagnose step {:02} ({}) exit {}: {} ({})",
+                self.selected_step + 1,
+                step.title,
+                res.exit_code,
+                truncate_mid(&res.command, 60),
+                truncate_display(&snippet, 120)
+            )
+        };
+        self.commit_handoff_with_reason(Some(msg), Some(HandoffReason::Blocked));
+        self.set_toast("Sent fault diagnostics to Claude", ToastKind::Info);
+    }
+
     fn open_focused_or_first_url(&mut self) {
         let items = self.current_action_items();
-        if let Some(ActionItem::Url { url, .. }) = items.get(self.selected_action) {
+        if let Some(ActionItem::Url { label, url, .. }) = items.get(self.selected_action) {
+            let lbl = label.clone().unwrap_or_else(|| "URL".to_string());
             let u = url.clone();
-            self.trigger_open_url(&u);
+            self.trigger_open_url(&lbl, &u);
             return;
         }
         if let Some(step) = self.current_step() {
             if let Some(first) = step.urls.first() {
+                let lbl = first.display_label().to_string();
                 let u = first.url.clone();
-                self.trigger_open_url(&u);
+                self.trigger_open_url(&lbl, &u);
                 return;
             }
         }
-        self.set_toast("No URL in this step", ToastKind::Warn);
+        self.set_toast("No URL on this channel", ToastKind::Warn);
     }
 
     fn copy_focused_or_first_item(&mut self) {
@@ -1653,11 +2402,19 @@ impl App {
                     self.trigger_copy(label.as_deref().unwrap_or(kind.label()), &content);
                     return;
                 }
+                ActionItem::Verify { command, .. } => {
+                    self.trigger_copy("Verify command", &command);
+                    return;
+                }
                 ActionItem::Input { .. } => {}
             }
         }
         for item in items {
             match item {
+                ActionItem::Field { label, value, .. } => {
+                    self.trigger_copy(&label, &value);
+                    return;
+                }
                 ActionItem::CopyBlock {
                     kind,
                     label,
@@ -1667,18 +2424,18 @@ impl App {
                     self.trigger_copy(label.as_deref().unwrap_or(kind.label()), &content);
                     return;
                 }
-                ActionItem::Field { label, value, .. } => {
-                    self.trigger_copy(&label, &value);
-                    return;
-                }
                 ActionItem::Url { label, url, .. } => {
                     self.trigger_copy(label.as_deref().unwrap_or("URL"), &url);
+                    return;
+                }
+                ActionItem::Verify { command, .. } => {
+                    self.trigger_copy("Verify command", &command);
                     return;
                 }
                 ActionItem::Input { .. } => {}
             }
         }
-        self.set_toast("Nothing to copy in this step", ToastKind::Warn);
+        self.set_toast("Nothing to copy on this channel", ToastKind::Warn);
     }
 
     fn copy_full_step(&mut self) {
@@ -1686,7 +2443,7 @@ impl App {
             return;
         };
         let text = step.format_plain(self.selected_step);
-        self.trigger_copy(&format!("Step {}", self.selected_step + 1), &text);
+        self.trigger_copy(&format!("Step {:02}", self.selected_step + 1), &text);
     }
 
     fn export_guide_markdown(&mut self) {
@@ -1698,59 +2455,158 @@ impl App {
         self.trigger_copy("Full guide Markdown", &md);
     }
 
-    fn trigger_open_url(&mut self, url: &str) {
+    fn trigger_open_url(&mut self, label: &str, url: &str) {
+        let step_id = self.current_step().map(|s| s.id.clone());
         match open_url(url) {
-            Ok(()) => self.set_toast(
-                format!("↗ Opened {}", truncate_mid(url, 42)),
-                ToastKind::Info,
-            ),
-            Err(e) => self.set_toast(e, ToastKind::Error),
+            Ok(()) => {
+                if let Some(sid) = step_id {
+                    self.opened_urls.insert((sid, url.to_string()));
+                }
+                self.set_toast(
+                    format!("Opened {label} ({})", truncate_mid(url, 36)),
+                    ToastKind::Info,
+                );
+            }
+            Err(e) => self.set_toast(format!("{e}. Press y to copy URL"), ToastKind::Error),
         }
     }
 
     fn trigger_copy(&mut self, label: &str, text: &str) {
+        let step_id = self.current_step().map(|s| s.id.clone());
         match copy_to_clipboard(text) {
             Ok(method) => {
+                if let Some(sid) = step_id {
+                    self.copied_values.insert((sid, text.to_string()));
+                }
                 self.copied_flash = Some((text.to_string(), Instant::now()));
-                self.set_toast(format!("✓ Copied {label} ({method})"), ToastKind::Success);
+                self.set_toast(format!("Copied {label} ({method})"), ToastKind::Success);
             }
             Err(e) => self.set_toast(e, ToastKind::Error),
         }
     }
 
-    fn send_handoff(&mut self, custom_message: Option<String>) {
+    fn request_handoff(&mut self) {
+        let Some(ref guide) = self.guide else {
+            self.set_toast("No active guide", ToastKind::Warn);
+            return;
+        };
+
+        let mut preview_lines = Vec::new();
+        let mut missing_inputs_count = 0usize;
+        for step in &guide.steps {
+            for inp in &step.inputs {
+                if let Some(val) = inp.value.as_deref().filter(|v| !v.trim().is_empty()) {
+                    let shown = if inp.secret {
+                        "••••••••••••".to_string()
+                    } else {
+                        val.to_string()
+                    };
+                    preview_lines.push(format!("+ {} = {shown}", inp.key));
+                } else {
+                    missing_inputs_count += 1;
+                }
+            }
+        }
+
+        if !preview_lines.is_empty() {
+            if self.hw_mode == HwMode::Deck {
+                self.hw_mode = HwMode::Coop;
+            }
+            self.oled_follow = true;
+            let count = preview_lines.len();
+            let step_id = guide.steps.get(self.selected_step).map(|s| s.id.clone());
+            self.mode = Mode::ConfirmHandoff(PendingHandoff {
+                step_id,
+                target_label: format!("{count} input value{}", if count == 1 { "" } else { "s" }),
+                preview_lines,
+                missing_inputs_count,
+                custom_message: None,
+            });
+            return;
+        }
+
+        self.commit_handoff(None);
+    }
+
+    fn commit_handoff(&mut self, custom_message: Option<String>) {
+        self.commit_handoff_with_reason(custom_message, None);
+    }
+
+    fn commit_handoff_with_reason(
+        &mut self,
+        custom_message: Option<String>,
+        reason_override: Option<HandoffReason>,
+    ) {
         let Some(ref mut guide) = self.guide else {
             self.set_toast("No active guide", ToastKind::Warn);
             return;
         };
         let (done, total) = guide.progress();
-        let reason = if custom_message.is_some() {
-            HandoffReason::Ping
-        } else if guide.all_finished() {
-            HandoffReason::Completed
-        } else if guide.any_blocked() {
-            HandoffReason::Blocked
-        } else {
-            HandoffReason::Ping
-        };
+        let filled_inputs: usize = guide
+            .steps
+            .iter()
+            .flat_map(|s| s.inputs.iter())
+            .filter(|i| i.has_value())
+            .count();
+        let reason = reason_override.unwrap_or_else(|| {
+            if custom_message.is_some() {
+                HandoffReason::Ping
+            } else if guide.all_finished() {
+                HandoffReason::Completed
+            } else if guide.any_blocked() {
+                HandoffReason::Blocked
+            } else {
+                HandoffReason::Ping
+            }
+        });
         let next_seq = guide.handoff.as_ref().map(|h| h.sequence + 1).unwrap_or(1);
         let step_id = guide.steps.get(self.selected_step).map(|s| s.id.clone());
         let has_custom = custom_message.is_some();
+
+        let handoff_text = custom_message.clone().unwrap_or_else(|| {
+            if filled_inputs > 0 {
+                format!("Progress {done}/{total} with {filled_inputs} input(s) sent from TUI")
+            } else {
+                format!("Progress {done}/{total} sent from TUI")
+            }
+        });
+
         guide.handoff = Some(HandoffEvent {
             sequence: next_seq,
             reason,
-            step_id,
-            message: Some(
-                custom_message.unwrap_or_else(|| format!("Progress {done}/{total} sent from TUI")),
-            ),
+            step_id: step_id.clone(),
+            message: Some(handoff_text),
             timestamp: utc_now_iso(),
         });
+
+        if let Some(msg) = custom_message {
+            guide.push_message(OledRole::User, step_id, msg);
+        } else if filled_inputs > 0 {
+            guide.push_message(
+                OledRole::Sys,
+                step_id,
+                format!(
+                    "Sent progress ({done}/{total}) and {filled_inputs} input value{} to Claude.",
+                    if filled_inputs == 1 { "" } else { "s" }
+                ),
+            );
+        } else {
+            guide.push_message(
+                OledRole::Sys,
+                step_id,
+                format!("Sent progress ({done}/{total}) to Claude."),
+            );
+        }
+
+        self.awaiting_agent_since = Some(Instant::now());
+        self.oled_follow = true;
         self.persist_guide();
+
         if has_custom {
-            self.set_toast("↗ Message sent to Claude", ToastKind::Success);
+            self.set_toast("Message sent to Claude", ToastKind::Success);
         } else {
             self.set_toast(
-                format!("↗ Sent progress to Claude ({done}/{total})"),
+                format!("Sent progress to Claude ({done}/{total})"),
                 ToastKind::Success,
             );
         }
@@ -1793,7 +2649,7 @@ impl App {
         }
         let _ = self.store.set_current(&guide.id);
         self.switch_to_loaded_guide(guide);
-        self.set_toast("✦ Loaded interactive demo", ToastKind::Success);
+        self.set_toast("Loaded demo guide", ToastKind::Success);
     }
 }
 
@@ -1809,70 +2665,36 @@ pub fn palette_suggestion(buffer: &str) -> Option<(&'static str, &'static str)> 
         .find(|(name, _)| name.starts_with(head))
 }
 
-fn apply_line_edit_key(buffer: &mut String, cursor: &mut usize, key: KeyEvent) -> bool {
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    if ctrl {
-        match key.code {
-            KeyCode::Char('a') => {
-                *cursor = 0;
-                return true;
-            }
-            KeyCode::Char('e') => {
-                *cursor = buffer.len();
-                return true;
-            }
-            KeyCode::Char('u') => {
-                buffer.drain(..*cursor);
-                *cursor = 0;
-                return true;
-            }
-            KeyCode::Char('w') => {
-                *cursor = delete_prev_word(buffer, *cursor);
-                return true;
-            }
-            _ => return false,
-        }
+fn hydrate_guide_outputs(guide: &Guide, map: &mut HashMap<String, StepRuntimeOutputs>) {
+    for step in &guide.steps {
+        hydrate_step_output(step, map);
     }
+}
 
-    match key.code {
-        KeyCode::Left => {
-            *cursor = prev_char_boundary(buffer, *cursor);
-            true
-        }
-        KeyCode::Right => {
-            *cursor = next_char_boundary(buffer, *cursor);
-            true
-        }
-        KeyCode::Home => {
-            *cursor = 0;
-            true
-        }
-        KeyCode::End => {
-            *cursor = buffer.len();
-            true
-        }
-        KeyCode::Backspace => {
-            if *cursor > 0 {
-                let prev = prev_char_boundary(buffer, *cursor);
-                buffer.drain(prev..*cursor);
-                *cursor = prev;
-            }
-            true
-        }
-        KeyCode::Delete => {
-            if *cursor < buffer.len() {
-                let next = next_char_boundary(buffer, *cursor);
-                buffer.drain(*cursor..next);
-            }
-            true
-        }
-        KeyCode::Char(c) => {
-            buffer.insert(*cursor, c);
-            *cursor += c.len_utf8();
-            true
-        }
-        _ => false,
+fn hydrate_step_output(step: &Step, map: &mut HashMap<String, StepRuntimeOutputs>) {
+    let Some(ref out) = step.last_output else {
+        return;
+    };
+    let rt = map.entry(step.id.clone()).or_default();
+    if step.verify.as_deref() == Some(out.command.as_str()) {
+        rt.record_verify(out.clone());
+    } else if let Some(bi) = step.items.iter().position(|i| i.content == out.command) {
+        rt.record_block(bi, out.clone());
+    } else {
+        rt.latest_run = Some(out.clone());
+        rt.latest_is_verify = false;
     }
+}
+
+fn first_output_snippet(res: &CommandResult) -> String {
+    let line = res
+        .stderr
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .or_else(|| res.stdout.lines().map(str::trim).find(|l| !l.is_empty()))
+        .unwrap_or("");
+    truncate_display(line, 110)
 }
 
 fn first_unfinished_step(guide: &Guide) -> Option<usize> {
@@ -1890,99 +2712,57 @@ fn first_unfinished_step(guide: &Guide) -> Option<usize> {
 }
 
 fn step_matches_query(step: &Step, query: &str) -> bool {
-    if step.title.to_ascii_lowercase().contains(query)
-        || step.id.to_ascii_lowercase().contains(query)
+    let contains = |s: &str| s.to_ascii_lowercase().contains(query);
+    let opt_contains = |o: &Option<String>| o.as_deref().is_some_and(contains);
+
+    if contains(&step.title)
+        || contains(&step.id)
+        || opt_contains(&step.action)
+        || opt_contains(&step.caution)
+        || opt_contains(&step.expect)
+        || opt_contains(&step.note)
+        || opt_contains(&step.agent_note)
+        || opt_contains(&step.verify)
     {
+        return true;
+    }
+    if step.path.iter().any(|p| contains(p)) {
         return true;
     }
     if step
-        .action
-        .as_deref()
-        .is_some_and(|a| a.to_ascii_lowercase().contains(query))
+        .fields
+        .iter()
+        .any(|f| contains(&f.label) || contains(&f.value))
     {
-        return true;
-    }
-    if step.fields.iter().any(|f| {
-        f.label.to_ascii_lowercase().contains(query) || f.value.to_ascii_lowercase().contains(query)
-    }) {
         return true;
     }
     if step
         .items
         .iter()
-        .any(|i| i.content.to_ascii_lowercase().contains(query))
+        .any(|i| contains(&i.content) || opt_contains(&i.label))
     {
         return true;
     }
     if step
         .urls
         .iter()
-        .any(|u| u.url.to_ascii_lowercase().contains(query))
+        .any(|u| contains(&u.url) || opt_contains(&u.label))
+    {
+        return true;
+    }
+    if step
+        .inputs
+        .iter()
+        .any(|inp| contains(&inp.key) || opt_contains(&inp.label) || opt_contains(&inp.placeholder))
     {
         return true;
     }
     false
 }
 
-fn rect_contains(rect: Rect, col: u16, row: u16) -> bool {
+pub fn rect_contains(rect: Rect, col: u16, row: u16) -> bool {
     col >= rect.x
         && col < rect.x.saturating_add(rect.width)
         && row >= rect.y
         && row < rect.y.saturating_add(rect.height)
-}
-
-fn prev_char_boundary(s: &str, idx: usize) -> usize {
-    if idx == 0 {
-        return 0;
-    }
-    let mut i = idx.min(s.len()) - 1;
-    while i > 0 && !s.is_char_boundary(i) {
-        i -= 1;
-    }
-    i
-}
-
-fn next_char_boundary(s: &str, idx: usize) -> usize {
-    if idx >= s.len() {
-        return s.len();
-    }
-    let mut i = idx + 1;
-    while i < s.len() && !s.is_char_boundary(i) {
-        i += 1;
-    }
-    i
-}
-
-fn delete_prev_word(s: &mut String, cursor: usize) -> usize {
-    let mut start = cursor.min(s.len());
-    while start > 0 {
-        let prev = prev_char_boundary(s, start);
-        if s[prev..start].chars().all(char::is_whitespace) {
-            start = prev;
-        } else {
-            break;
-        }
-    }
-    while start > 0 {
-        let prev = prev_char_boundary(s, start);
-        if !s[prev..start].chars().all(char::is_whitespace) {
-            start = prev;
-        } else {
-            break;
-        }
-    }
-    s.drain(start..cursor);
-    start
-}
-
-fn truncate_mid(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count <= max_chars || max_chars < 6 {
-        return s.to_string();
-    }
-    let head = max_chars / 2;
-    let tail = max_chars - head - 1;
-    let prefix: String = s.chars().take(head).collect();
-    let suffix: String = s.chars().skip(count - tail).collect();
-    format!("{prefix}…{suffix}")
 }

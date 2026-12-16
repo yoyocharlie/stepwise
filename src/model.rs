@@ -3,6 +3,39 @@ use std::collections::HashSet;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub const MAX_OLED_MESSAGES: usize = 200;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum OledRole {
+    Sys,
+    Claude,
+    User,
+    Fault,
+}
+
+impl OledRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OledRole::Sys => "sys",
+            OledRole::Claude => "claude",
+            OledRole::User => "user",
+            OledRole::Fault => "fault",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OledMessage {
+    pub id: u64,
+    pub role: OledRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<String>,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub timestamp: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Guide {
     #[serde(default)]
@@ -20,6 +53,8 @@ pub struct Guide {
     pub updated_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<HandoffEvent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<OledMessage>,
 }
 
 fn default_revision() -> u64 {
@@ -96,6 +131,52 @@ pub struct StepPatch {
     pub status: Option<StepStatus>,
     pub note: Option<String>,
     pub agent_note: Option<String>,
+}
+
+impl StepPatch {
+    pub fn patched_field_names(&self) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        if self.title.is_some() {
+            names.push("title");
+        }
+        if self.action.is_some() {
+            names.push("action");
+        }
+        if self.urls.is_some() {
+            names.push("urls");
+        }
+        if self.path.is_some() {
+            names.push("path");
+        }
+        if self.fields.is_some() {
+            names.push("fields");
+        }
+        if self.items.is_some() {
+            names.push("items");
+        }
+        if self.inputs.is_some() {
+            names.push("inputs");
+        }
+        if self.expect.is_some() {
+            names.push("expect");
+        }
+        if self.verify.is_some() {
+            names.push("verify");
+        }
+        if self.caution.is_some() {
+            names.push("caution");
+        }
+        if self.status.is_some() {
+            names.push("status");
+        }
+        if self.note.is_some() {
+            names.push("note");
+        }
+        if self.agent_note.is_some() {
+            names.push("agent_note");
+        }
+        names
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -521,6 +602,51 @@ impl Guide {
             }
             step.id = final_id;
         }
+
+        let mut last_msg_id = 0u64;
+        for msg in &mut self.messages {
+            if msg.id <= last_msg_id {
+                last_msg_id = last_msg_id.saturating_add(1);
+                msg.id = last_msg_id;
+            } else {
+                last_msg_id = msg.id;
+            }
+        }
+        if self.messages.len() > MAX_OLED_MESSAGES {
+            let excess = self.messages.len() - MAX_OLED_MESSAGES;
+            self.messages.drain(0..excess);
+        }
+    }
+
+    pub fn push_message(
+        &mut self,
+        role: OledRole,
+        step_id: Option<String>,
+        text: impl Into<String>,
+    ) -> Option<u64> {
+        let trimmed = text.into().trim().to_string();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let id = self
+            .messages
+            .iter()
+            .map(|m| m.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        self.messages.push(OledMessage {
+            id,
+            role,
+            step_id,
+            text: trimmed,
+            timestamp: utc_now_iso(),
+        });
+        if self.messages.len() > MAX_OLED_MESSAGES {
+            let excess = self.messages.len() - MAX_OLED_MESSAGES;
+            self.messages.drain(0..excess);
+        }
+        Some(id)
     }
 
     pub fn progress(&self) -> (usize, usize) {
@@ -549,10 +675,37 @@ impl Guide {
 
     pub fn redact_secrets_clone(&self) -> Self {
         let mut copy = self.clone();
+        let mut secret_vals: Vec<String> = Vec::new();
         for step in &mut copy.steps {
             for input in &mut step.inputs {
                 if input.secret && input.has_value() {
+                    if let Some(val) = input.value.as_deref() {
+                        if val.len() >= 4 {
+                            secret_vals.push(val.to_string());
+                        }
+                    }
                     input.value = Some("[REDACTED]".to_string());
+                }
+            }
+        }
+        if !secret_vals.is_empty() {
+            // Sort longest first so shorter substrings do not partially corrupt longer secrets.
+            secret_vals.sort_by_key(|s| std::cmp::Reverse(s.len()));
+            secret_vals.dedup();
+            for msg in &mut copy.messages {
+                for secret in &secret_vals {
+                    if msg.text.contains(secret.as_str()) {
+                        msg.text = msg.text.replace(secret.as_str(), "[REDACTED]");
+                    }
+                }
+            }
+            if let Some(ref mut handoff) = copy.handoff {
+                if let Some(ref mut text) = handoff.message {
+                    for secret in &secret_vals {
+                        if text.contains(secret.as_str()) {
+                            *text = text.replace(secret.as_str(), "[REDACTED]");
+                        }
+                    }
                 }
             }
         }
@@ -560,14 +713,22 @@ impl Guide {
     }
 
     pub fn format_markdown(&self, redact_secrets: bool) -> String {
-        let (done, total) = self.progress();
+        let source_owned;
+        let source = if redact_secrets {
+            source_owned = self.redact_secrets_clone();
+            &source_owned
+        } else {
+            self
+        };
+
+        let (done, total) = source.progress();
         let mut out = String::new();
-        out.push_str(&format!("# {} (`{}`)\n", self.title, self.id));
+        out.push_str(&format!("# {} (`{}`)\n", source.title, source.id));
         out.push_str(&format!(
             "Progress: {}/{} | Revision: {} | Updated: {}\n",
-            done, total, self.revision, self.updated_at
+            done, total, source.revision, source.updated_at
         ));
-        if let Some(handoff) = &self.handoff {
+        if let Some(handoff) = &source.handoff {
             out.push_str(&format!(
                 "Last handoff #{}: {} ({})\n",
                 handoff.sequence,
@@ -577,7 +738,7 @@ impl Guide {
         }
         out.push('\n');
 
-        for (i, step) in self.steps.iter().enumerate() {
+        for (i, step) in source.steps.iter().enumerate() {
             out.push_str(&format!(
                 "{}. [{}] {} (`{}`)\n",
                 i + 1,
@@ -617,6 +778,23 @@ impl Guide {
                     let preview: String =
                         res.stderr.lines().take(4).collect::<Vec<_>>().join(" | ");
                     out.push_str(&format!("   stderr: {}\n", preview));
+                }
+            }
+        }
+
+        if !source.messages.is_empty() {
+            out.push_str("\nRecent OLED messages:\n");
+            let start = source.messages.len().saturating_sub(6);
+            for msg in &source.messages[start..] {
+                if let Some(ref sid) = msg.step_id {
+                    out.push_str(&format!(
+                        "- [{} @ {}] {}\n",
+                        msg.role.as_str(),
+                        sid,
+                        msg.text
+                    ));
+                } else {
+                    out.push_str(&format!("- [{}] {}\n", msg.role.as_str(), msg.text));
                 }
             }
         }
@@ -798,5 +976,103 @@ mod tests {
     fn unix_epoch_formats_cleanly() {
         assert_eq!(format_unix_utc(0), "1970-01-01T00:00:00Z");
         assert_eq!(format_unix_utc(1_765_841_000), "2025-12-15T23:23:20Z");
+    }
+
+    #[test]
+    fn legacy_guide_without_messages_deserializes_and_skips_empty_messages() {
+        let json = r#"{
+            "title": "Legacy Guide",
+            "steps": [{ "title": "Step One" }]
+        }"#;
+        let mut guide: Guide = serde_json::from_str(json).unwrap();
+        guide.normalize();
+        assert!(guide.messages.is_empty());
+
+        let serialized = serde_json::to_string(&guide).unwrap();
+        assert!(!serialized.contains("\"messages\""));
+    }
+
+    #[test]
+    fn push_message_assigns_monotonic_ids_and_caps_at_max() {
+        let mut guide: Guide = serde_json::from_str(r#"{"title":"Cap Test","steps":[]}"#).unwrap();
+        guide.normalize();
+        assert_eq!(guide.push_message(OledRole::Sys, None, "   "), None);
+
+        for i in 1..=(MAX_OLED_MESSAGES + 15) {
+            let id = guide
+                .push_message(OledRole::Sys, Some("s1".to_string()), format!("Msg {i}"))
+                .unwrap();
+            assert_eq!(id, i as u64);
+        }
+        assert_eq!(guide.messages.len(), MAX_OLED_MESSAGES);
+        assert_eq!(guide.messages.first().unwrap().id, 16);
+        assert_eq!(
+            guide.messages.last().unwrap().id,
+            (MAX_OLED_MESSAGES + 15) as u64
+        );
+
+        // Normalize fixes zero or non-monotonic IDs
+        guide.messages[0].id = 0;
+        guide.messages[1].id = 0;
+        guide.normalize();
+        assert!(guide.messages[0].id >= 1);
+        assert!(guide.messages[1].id > guide.messages[0].id);
+    }
+
+    #[test]
+    fn redact_secrets_scrubs_inputs_messages_and_handoff() {
+        let mut guide: Guide = serde_json::from_str(
+            r#"{
+                "title": "Secret Leak Guard",
+                "steps": [
+                    {
+                        "id": "keys",
+                        "title": "Keys",
+                        "inputs": [
+                            { "key": "client_id", "value": "pub-9999", "secret": false },
+                            { "key": "client_secret", "value": "ghp_superSecret1234", "secret": true },
+                            { "key": "pin", "value": "123", "secret": true }
+                        ]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        guide.normalize();
+        guide.push_message(
+            OledRole::User,
+            Some("keys".to_string()),
+            "Check token ghp_superSecret1234 with pub-9999 and 123",
+        );
+        guide.handoff = Some(HandoffEvent {
+            sequence: 1,
+            reason: HandoffReason::Ping,
+            step_id: Some("keys".to_string()),
+            message: Some("Using ghp_superSecret1234 now".to_string()),
+            timestamp: utc_now_iso(),
+        });
+
+        let redacted = guide.redact_secrets_clone();
+        assert_eq!(
+            redacted.steps[0].inputs[1].value.as_deref(),
+            Some("[REDACTED]")
+        );
+        assert_eq!(
+            redacted.steps[0].inputs[2].value.as_deref(),
+            Some("[REDACTED]")
+        );
+        assert!(!redacted.messages[0].text.contains("ghp_superSecret1234"));
+        assert!(redacted.messages[0].text.contains("[REDACTED]"));
+        assert!(redacted.messages[0].text.contains("pub-9999"));
+        assert!(redacted.messages[0].text.contains("123")); // <4 chars not scrubbed from prose
+        assert_eq!(
+            redacted.handoff.as_ref().unwrap().message.as_deref(),
+            Some("Using [REDACTED] now")
+        );
+
+        let md = guide.format_markdown(true);
+        assert!(md.contains("Recent OLED messages:"));
+        assert!(!md.contains("ghp_superSecret1234"));
+        assert!(md.contains("[REDACTED]"));
     }
 }

@@ -2,7 +2,7 @@ use crate::demo::demo_guide;
 use crate::manage::{
     exec_doctor, exec_uninstall, exec_update, DoctorArgs, UninstallArgs, UpdateArgs,
 };
-use crate::model::{Guide, Step, StepPatch, StepStatus};
+use crate::model::{Guide, OledRole, Step, StepPatch, StepStatus};
 use crate::platform::{launch_tui, LaunchResult, PaneMode};
 use crate::store::Store;
 use crate::ui;
@@ -561,7 +561,13 @@ pub fn exec_step_status(
     let idx = guide
         .find_step_index(selector)
         .ok_or_else(|| format!("Step '{selector}' not found in guide '{}'", guide.id))?;
+    let step_id = guide.steps[idx].id.clone();
     guide.steps[idx].status = status;
+    guide.push_message(
+        OledRole::Sys,
+        Some(step_id),
+        format!("Step {:02} marked {}", idx + 1, status),
+    );
     store
         .save_guide(&mut guide)
         .map_err(|e| format!("Failed to save guide: {e}"))?;
@@ -590,11 +596,16 @@ pub fn exec_reply(
     let idx = guide
         .find_step_index(selector)
         .ok_or_else(|| format!("Step '{selector}' not found in guide '{}'", guide.id))?;
-    guide.steps[idx].agent_note = if message.trim().is_empty() {
+    let step_id = guide.steps[idx].id.clone();
+    let trimmed = message.trim();
+    guide.steps[idx].agent_note = if trimmed.is_empty() {
         None
     } else {
-        Some(message.trim().to_string())
+        Some(trimmed.to_string())
     };
+    if !trimmed.is_empty() {
+        guide.push_message(OledRole::Claude, Some(step_id), trimmed);
+    }
     store
         .save_guide(&mut guide)
         .map_err(|e| format!("Failed to save guide: {e}"))?;
@@ -631,7 +642,23 @@ pub fn exec_add_step(
         guide.steps.len()
     };
 
+    let title = new_step.title.clone();
+    let agent_note = new_step.agent_note.clone();
     guide.steps.insert(insert_idx, new_step);
+    guide.normalize();
+    let step_id = guide.steps[insert_idx].id.clone();
+    guide.push_message(
+        OledRole::Sys,
+        Some(step_id.clone()),
+        format!("Added step {:02}: {}", insert_idx + 1, title),
+    );
+    if let Some(note) = agent_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        guide.push_message(OledRole::Claude, Some(step_id), note);
+    }
     store
         .save_guide(&mut guide)
         .map_err(|e| format!("Failed to save guide: {e}"))?;
@@ -661,7 +688,25 @@ pub fn exec_update_step(
         .ok_or_else(|| format!("Step '{selector}' not found in guide '{}'", guide.id))?;
     let patch: StepPatch =
         serde_json::from_str(raw_json).map_err(|e| format!("Invalid step patch JSON: {e}"))?;
+    let fields = patch.patched_field_names();
+    let patched_note = patch.agent_note.clone();
     guide.steps[idx].apply_patch(patch);
+    let step_id = guide.steps[idx].id.clone();
+    if !fields.is_empty() {
+        let fields_str = fields.join(", ");
+        guide.push_message(
+            OledRole::Sys,
+            Some(step_id.clone()),
+            format!("Updated step {:02} ({})", idx + 1, fields_str),
+        );
+    }
+    if let Some(note) = patched_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        guide.push_message(OledRole::Claude, Some(step_id), note);
+    }
     store
         .save_guide(&mut guide)
         .map_err(|e| format!("Failed to save guide: {e}"))?;
@@ -849,6 +894,14 @@ mod tests {
 
         let patch_json = r#"{"expect":"Returns 200 OK"}"#;
         exec_update_step(&store, None, "check-dig", patch_json, false).unwrap();
+
+        let saved = store.load_guide("cloudflare-dns-setup").unwrap();
+        assert_eq!(saved.messages.len(), 4);
+        assert_eq!(saved.messages[0].text, "Step 01 marked done");
+        assert_eq!(saved.messages[1].role, OledRole::Claude);
+        assert_eq!(saved.messages[1].text, "Use Full (strict) mode");
+        assert_eq!(saved.messages[2].text, "Added step 02: Run dig check");
+        assert_eq!(saved.messages[3].text, "Updated step 02 (expect)");
 
         let list_txt = exec_list(&store, false).unwrap();
         assert!(list_txt.contains("cloudflare-dns-setup"));

@@ -343,7 +343,9 @@ pub fn exec_doctor(store: &Store, args: &DoctorArgs) -> Result<String, String> {
     let guides_count = store.list_guides().map(|v| v.len()).unwrap_or(0);
     let tui_running = store.is_tui_running();
     let cfg = store.load_config();
-    let theme = cfg.theme.unwrap_or_else(|| "tokyo".to_string());
+    let theme = crate::ui::theme::ThemeMode::resolve(None, cfg.theme.as_deref())
+        .key()
+        .to_string();
 
     let report = DoctorReport {
         version: format!("v{CURRENT_VERSION}"),

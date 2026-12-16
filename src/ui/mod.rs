@@ -1,5 +1,14 @@
 pub mod app;
+pub mod channels;
+pub mod chrome;
+pub mod deck;
+pub mod modals;
+pub mod oled;
 pub mod render;
+pub mod runner;
+#[cfg(test)]
+pub mod snapshot_html;
+pub mod text;
 pub mod theme;
 
 use crate::store::Store;
@@ -80,12 +89,17 @@ pub fn run_ui(
     let mut app = App::new(store, explicit_id, theme_mode);
 
     while !app.should_quit {
+        app.drain_runner_events();
+
         guard
             .terminal
             .draw(|frame| render::render(frame, &mut app))
             .map_err(|e| format!("Render error: {e}"))?;
 
-        if event::poll(Duration::from_millis(120)).map_err(|e| format!("Event poll error: {e}"))? {
+        let poll_ms = if app.needs_fast_tick() { 80 } else { 160 };
+        if event::poll(Duration::from_millis(poll_ms))
+            .map_err(|e| format!("Event poll error: {e}"))?
+        {
             let ev = event::read().map_err(|e| format!("Event read error: {e}"))?;
             app.handle_event(ev);
             while event::poll(Duration::ZERO).unwrap_or(false) {
@@ -97,6 +111,7 @@ pub fn run_ui(
             }
         }
 
+        app.drain_runner_events();
         app.on_tick();
         app.poll_external_changes();
     }
