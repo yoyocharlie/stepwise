@@ -26,7 +26,7 @@ fn default_revision() -> u64 {
     1
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Step {
     #[serde(default)]
     pub id: String,
@@ -54,6 +54,8 @@ pub struct Step {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caution: Option<String>,
     #[serde(default)]
     pub status: StepStatus,
@@ -61,6 +63,20 @@ pub struct Step {
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_output: Option<CommandResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommandResult {
+    pub command: String,
+    pub exit_code: i32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stdout: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stderr: String,
+    pub duration_ms: u64,
+    pub ran_at: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -75,6 +91,7 @@ pub struct StepPatch {
     pub items: Option<Vec<CopyItem>>,
     pub inputs: Option<Vec<InputField>>,
     pub expect: Option<String>,
+    pub verify: Option<String>,
     pub caution: Option<String>,
     pub status: Option<StepStatus>,
     pub note: Option<String>,
@@ -373,6 +390,13 @@ impl Step {
                 Some(expect)
             };
         }
+        if let Some(verify) = patch.verify {
+            self.verify = if verify.trim().is_empty() {
+                None
+            } else {
+                Some(verify)
+            };
+        }
         if let Some(caution) = patch.caution {
             self.caution = if caution.trim().is_empty() {
                 None
@@ -440,6 +464,9 @@ impl Step {
                 item.kind.label(),
                 item.content
             ));
+        }
+        if let Some(verify) = &self.verify {
+            out.push_str(&format!("\nVerify: {}\n", verify));
         }
         if let Some(expect) = &self.expect {
             out.push_str(&format!("\nExpect: {}\n", expect));
@@ -576,6 +603,34 @@ impl Guide {
                     }
                 }
             }
+            if let Some(res) = &step.last_output {
+                out.push_str(&format!(
+                    "   Last run (`{}`) → exit {} ({}ms)\n",
+                    res.command, res.exit_code, res.duration_ms
+                ));
+                if !res.stdout.trim().is_empty() {
+                    let preview: String =
+                        res.stdout.lines().take(4).collect::<Vec<_>>().join(" | ");
+                    out.push_str(&format!("   stdout: {}\n", preview));
+                }
+                if !res.stderr.trim().is_empty() {
+                    let preview: String =
+                        res.stderr.lines().take(4).collect::<Vec<_>>().join(" | ");
+                    out.push_str(&format!("   stderr: {}\n", preview));
+                }
+            }
+        }
+        out
+    }
+
+    pub fn format_export_markdown(&self) -> String {
+        let (done, total) = self.progress();
+        let mut out = format!("# {} ({done}/{total})\n", self.title);
+        if let Some(summary) = &self.summary {
+            out.push_str(&format!("\n{summary}\n"));
+        }
+        for (idx, step) in self.steps.iter().enumerate() {
+            out.push_str(&format!("\n---\n\n{}", step.format_plain(idx)));
         }
         out
     }

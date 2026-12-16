@@ -1,6 +1,6 @@
 ---
 name: stepwise
-description: Deliver ultra-concise, zero-guesswork step-by-step instructions (exact URLs, UI paths, queries, commands, form values, and capture fields) in the interactive `stepwise` Rust TUI, with live bidirectional agent-user sync. Use when the user needs manual walkthroughs (cloud consoles, OAuth/API keys, DNS, dashboards, checklists, debugging runbooks) or invokes /stepwise.
+description: Deliver ultra-concise, zero-guesswork step-by-step instructions (exact URLs, UI paths, queries, commands, form values, automated verify checks, and capture fields) in the interactive `stepwise` Rust TUI, with live bidirectional agent-user sync. Use when the user needs manual walkthroughs (cloud consoles, OAuth/API keys, DNS, dashboards, checklists, debugging runbooks) or invokes /stepwise.
 allowed-tools: Bash(stepwise:*)
 ---
 
@@ -32,7 +32,8 @@ Before writing a single step:
    - `title`: max 7 words, imperative.
    - `action`: max 2 short sentences — what to do right now, no fluff.
    - `fields`: exact form label + exact verbatim value to paste.
-   - `items`: exact runnable commands, SQL/GraphQL queries, env lines, or snippets (`kind`: `command` | `query` | `code` | `env` | `text`).
+   - `items`: exact runnable commands, SQL/GraphQL queries, env lines, or snippets (`kind`: `command` | `query` | `code` | `env` | `text`). Users can run `command` blocks directly inside the TUI with `x` and send exit code + output back to you.
+   - `verify`: optional single-line shell command that exits `0` when the step succeeded (e.g. `curl -sf http://localhost:3000/api/health`). Pressing `v` in the TUI runs it, displays output inline, and marks the step done if exit 0.
    - `expect`: concrete observable verification ("Shows Client ID and Generate secret button").
    - `caution`: only for non-obvious footguns (trailing slashes, wrong region, irreversible deletes).
 5. **Capture values back**: Whenever you need values from the user (API keys, Client IDs, DNS tokens, IDs), add `inputs` (set `"secret": true` for passwords/tokens/secrets).
@@ -69,12 +70,13 @@ stepwise load --open --json <<'EOF'
       "expect": "Both boxes show a green checkmark."
     },
     {
-      "id": "verify-db",
-      "title": "Verify session table",
+      "id": "verify-endpoint",
+      "title": "Verify OAuth callback route",
       "items": [
-        { "kind": "query", "label": "Check columns", "content": "SELECT column_name FROM information_schema.columns WHERE table_name = 'auth_sessions';" }
+        { "kind": "command", "label": "Check auth route", "content": "curl -sI http://localhost:3000/api/auth/providers | head -n 1" }
       ],
-      "expect": "Returns id, user_id, provider, expires_at."
+      "verify": "curl -sf http://localhost:3000/api/auth/providers | grep -q github",
+      "expect": "HTTP 200 and github provider listed."
     }
   ]
 }
@@ -85,19 +87,20 @@ Check the `"opened"` field in the JSON output:
 - **`"reloaded_existing"` or `"tmux"` / `"zellij"` / `"wezterm"` / `"kitty"`**: Reply in 2–3 short lines telling the user the guide is live in the `stepwise` pane (never repeat the full steps in chat).
 - **`"manual"`**: Tell the user in 2–3 lines to run `stepwise` in another terminal pane/tab, then follow the steps there.
 
-Mention the essential controls briefly: `j/k` move · `o` open URL · `y` copy · `1-9` quick item · `i` enter input · `Space` done · `S` send back.
+Mention essential controls briefly: `j/k` move · `o` open · `y` copy · `x` run · `v` verify · `i` input · `Space` done · `m` msg · `S` send back.
 
 ## 4. Bidirectional Sync
 
-- **Wait for user input or handoff** (when the user asks you to proceed right after they paste values or finish):
+- **Wait for user input, message, or handoff** (when the user wants you to continue right after they finish or paste values):
   ```bash
   stepwise wait --timeout 110 --json
   ```
-  Exit `0` returns the updated guide (`status`, `inputs`, `note`, `handoff`). Exit `124` means still working — tell the user to take their time and message you when ready.
+  Exit `0` returns the updated guide (`status`, `inputs`, `note`, `last_output`, `handoff`). Exit `124` means still working — tell the user to take their time and message you when ready.
 - **Inspect state on the next turn**:
   ```bash
   stepwise status --json
   ```
+  Inspect `steps[].last_output` for stdout/stderr/exit code of any command or verify check the user ran in the TUI.
 - **Reply to a blocker or question inside the TUI**:
   ```bash
   stepwise reply <step-number-or-id> "Use 'Full (strict)' mode, not Flexible."

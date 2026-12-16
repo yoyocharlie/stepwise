@@ -5,23 +5,22 @@
 Instead of burying exact URLs, SQL queries, callback fields, and API keys inside long scrolling chat walls, `stepwise` teaches Claude to emit crisp, zero-placeholder steps directly into a live interactive terminal pane where you and the agent work side by side.
 
 ```text
-╭─ ◆ stepwise │ Configure GitHub OAuth for Local App ──── 1/4 ━━░░░░░░░░ 25% ● live ─╮
-╭─ Steps ──────────────────╮╭─ Step 1/4 ────────────────────────────────────────────────╮
-│ ✓  1. Register OAuth App ││ Register a new GitHub OAuth App                  ✓ DONE   │
-│ ▸  2. Paste Credentials ▫││                                                           │
-│ ○  3. Verify DB Schema   ││ Open the exact creation page below and fill each field.   │
-│ ○  4. Hand off to Claude ││                                                           │
-│                          ││ URL                                                       │
-│                          ││ [1] ↗ GitHub New OAuth App  https://github.com/… [y Copy] │
-│                          ││                                                           │
-│                          ││ CLICK PATH                                                │
-│                          ││ Settings › Developer settings › OAuth Apps › New OAuth App│
-│                          ││                                                           │
-│                          ││ EXACT FIELDS                                              │
-│                          ││ [2] Callback URL │ http://localhost:3000/api/auth/... [y] │
-╰──────────────────────────╯╰───────────────────────────────────────────────────────────╯
- [✓ Done]  [⊘ Skip]  [! Stuck]  [+ Note]  [↗ Send to Agent]  [? Help]
- j/k step · h/l focus · Space done · o open · y copy · 1-9 item · i input · S send · ?
+╭─ ◆ stepwise │ Configure GitHub OAuth for Local App ──── 1/4 ━━╸─────── 25% ● live ◐ Tokyo ◫ ─╮
+╭ Steps ──────────────────╮╭ Step 3/4 ──────────────────────────────────────────────────────────╮
+│ ✓  1. Register OAuth App││  Verify local environment & session schema               ○ TODO    │
+│ │                       ││                                                                    │
+│ ▸  2. Paste Credentials ││  Press `x` (or click ▶ Run) to execute right inside stepwise.      │
+│ ┆                       ││  ────────────────────────────────────────────────────────────────  │
+│▎○  3. Verify DB Schema  ││  ╭─ [1] COMMAND · Check local toolchain ── [x ▶ Run] ─ [y Copy] ─╮ │
+│ ┆                       ││  │ echo "Ready on $(uname -s)/$(uname -m)"                       │ │
+│ ○  4. Hand off to Claude││  ╰───────────────────────────────────────────────────────────────╯ │
+│                         ││                                                                    │
+│                         ││  ╭─ VERIFY CHECK ─────────────────────────────────── [v ▶ Verify]─╮│
+│                         ││  │ echo "auth_sessions OK: id, user_id, provider, expires_at"     ││
+│                         ││  ╰───────────────────────────────────────────────────────────────╯│
+╰─────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
+ ✓ Done  ⊘ Skip  ! Stuck  ✎ Message  ↗ Send to Claude  ? Help
+ j/k step · Space done · o open · y copy · x run · v verify · i input · m msg · : cmd · t theme · z zen
 ```
 
 ## Install
@@ -31,21 +30,40 @@ curl -fsSL https://raw.githubusercontent.com/yoyocharlie/stepwise/main/install.s
 ```
 
 Installs:
-- The `stepwise` Rust binary to `~/.local/bin/stepwise` (prebuilt release binary on macOS/Linux `arm64`/`x86_64`, with automatic `cargo` fallback)
+- The `stepwise` Rust binary to `~/.local/bin/stepwise` (prebuilt macOS/Linux `arm64`/`x86_64` binary with automatic `cargo` fallback)
 - The Claude Code skill to `~/.claude/skills/stepwise/`
 
 Options:
-- Install into the current project instead (`.claude/skills/stepwise`): `curl -fsSL https://raw.githubusercontent.com/yoyocharlie/stepwise/main/install.sh | bash -s -- --project`
-- Also install for Codex / other agents (`~/.agents/skills/stepwise`): add `--all-agents`
-- Try the interactive TUI immediately: `stepwise demo && stepwise`
+- Install into the current project (`.claude/skills/stepwise`): add `-s -- --project`
+- Also install for Codex / other agents (`~/.agents/skills/stepwise`): add `-s -- --all-agents`
+- Try the interactive TUI right away: `stepwise demo && stepwise`
 
-## Uninstall
+## Update, Doctor & Uninstall (Built Into CLI)
+
+Once installed, manage `stepwise` directly from the CLI:
+
+```bash
+stepwise update             # SHA-256 verified binary self-update + refresh Claude skill
+stepwise update --check     # Check if a newer release is available
+stepwise doctor             # Verify binary, PATH, skill, clipboard, browser & multiplexer
+stepwise uninstall          # Interactive uninstall (or `stepwise uninstall --yes`)
+```
+
+Or uninstall without the binary:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/yoyocharlie/stepwise/main/uninstall.sh | bash
 ```
 
-Add `--keep-data` to preserve saved guide state in `~/.local/state/stepwise`.
+Add `--keep-data` to either uninstall command to preserve saved guides and theme config in `~/.local/state/stepwise`.
+
+## Highlights
+
+- **Connected Timeline & 6 Curated Themes**: Cycle `Tokyo`, `Catppuccin`, `Rosé Pine`, `Nord`, `Mono`, and `ANSI` live with `t` (persisted automatically), or press `z` for full-width Zen focus mode.
+- **Inline Command Runner & One-Key Verify**: Press `x` (or click `[x ▶ Run]`) on any `command` block, or `v` (`[v ▶ Verify]`) on a step's verify check. Output renders inline (`OUTPUT · ✓ exit 0 · 8ms`) and syncs back to Claude via `stepwise status`/`wait`.
+- **Vim Command Palette (`:`) & Quick Messaging (`m`)**: Jump directly to step 3 with `:3`, switch themes with `:theme rose`, export full Markdown with `:export`, or press `m` to send a custom message straight back to Claude.
+- **Full Mouse + Hover Support**: Hover and click steps, URL pills, `[y Copy]` (with instant inline `✓ Copied` flash), `[x ▶ Run]`, `[v ▶ Verify]`, input boxes, theme/Zen toggles, and footer pills — plus per-pane scroll wheel.
+- **Stationary Selection**: Marking steps done (`Space`), skipped (`s`), or undoing (`u`) never jerks your cursor away from the step you're looking at.
 
 ## Using with Claude Code
 
@@ -55,15 +73,11 @@ Claude automatically activates `/stepwise` when you ask for manual setup, consol
 /stepwise walk me through setting up GitHub OAuth for this repo
 ```
 
-1. Claude inspects your local project config for exact ports, URLs, and names (no `<YOUR_DOMAIN>` placeholders).
+1. Claude inspects your local project files for real ports, URLs, and names (no `<YOUR_DOMAIN>` placeholders).
 2. Claude pipes the structured steps into `stepwise load --open`.
-   - Inside **tmux**, **Zellij**, **WezTerm**, or **Kitty**, `stepwise` automatically opens or hot-reloads in a split pane.
+   - Inside **tmux**, **Zellij**, **WezTerm**, or **Kitty**, `stepwise` opens or hot-reloads in a split pane automatically.
    - Outside a multiplexer, run `stepwise` in any second terminal tab/pane.
-3. Work through each step with keyboard or mouse:
-   - Press `o` (or click a URL pill) to open exact deep links in your browser.
-   - Press `y` or `1`–`9` (or click `[y Copy]`) to copy exact field values, SQL queries, or shell commands (via native clipboard + OSC 52 over SSH).
-   - Press `i` (or click an input box) to paste tokens/IDs back (`secret: true` fields are masked).
-   - Press `b` if stuck to attach a blocker note, or `S` (`Shift+S`) to signal Claude (`stepwise wait` wakes immediately; Claude can reply inside the TUI via `stepwise reply`).
+3. Work through each step with keyboard or mouse — Claude sees your inputs, command outputs, blocker notes, and `m`/`S` handoffs live and can reply inline via `stepwise reply`.
 
 ## Keyboard & Mouse Reference
 
@@ -71,23 +85,26 @@ Claude automatically activates `/stepwise` when you ask for manual setup, consol
 | --- | --- |
 | `j` / `k` or `↓` / `↑` | Move step (sidebar) or action item (detail pane) |
 | `h` / `l` or `←` / `→` / `Tab` | Switch focus between Steps and Detail pane |
-| `gg` / `G` | Jump to first / last step or item |
+| `gg` / `G` · `:N` | Jump to first / last step or item · Jump directly to step `N` |
 | `J` / `K` or `Ctrl+d` / `Ctrl+u` | Scroll detail card down / up |
-| `Space` | Toggle current step Done (`✓`) and jump to next unfinished |
+| `Space` | Toggle current step Done (`✓`) (selection stays put) |
 | `s` / `b` / `u` | Toggle Skipped (`⊘`) / Mark Blocked with note (`!`) / Undo |
 | `o` | Open focused (or first) URL in browser |
-| `y` / `Y` | Copy focused item / Copy entire step as plain text |
+| `y` / `Y` | Copy focused item (native + OSC 52) / Copy entire step |
+| `x` / `v` | Run focused command block / Run step verify check |
 | `1`–`9` | Trigger numbered URL, field, command/query block, or input |
-| `i` / `n` | Edit input field / Add or edit step note |
-| `S` (`Shift+S`) | Send progress, inputs, and notes back to Claude |
+| `i` / `n` | Edit input field (`Ctrl+r` reveal secret) / Add step note |
+| `m` / `S` (`Shift+S`) | Send custom message / Send progress & inputs back to Claude |
+| `:` | Open Vim command palette (`:send`, `:theme`, `:zen`, `:export`, `:q`) |
+| `t` / `z` | Cycle theme (6 built-in) / Toggle Zen focus mode |
 | `/` · `p` · `[` / `]` | Filter steps · Open guide picker · Cycle guides |
 | `?` / `q` | Toggle help overlay / Quit |
-| **Mouse** | Click steps, URLs, `[y Copy]`, input boxes, footer pills; scroll wheel |
+| **Mouse** | Hover & click steps, URLs, copy/run/verify buttons, inputs, pills; scroll |
 
 ## CLI Commands
 
 ```text
-stepwise [ui] [--id <id>] [--theme auto|ansi]
+stepwise [ui] [--id <id>] [--theme auto|tokyo|catppuccin|rose|nord|mono|ansi]
 stepwise load [FILE|-] [--id <id>] [--open] [--pane right|bottom|popup] [--no-focus] [--json]
 stepwise open [--id <id>] [--pane right|bottom|popup] [--no-focus] [--json]
 stepwise status [--id <id>] [--json] [--redact-secrets]
@@ -100,6 +117,9 @@ stepwise update-step <STEP> [FILE|-] [--id <id>] [--json]
 stepwise list [--json]
 stepwise demo [--open] [--pane right|bottom|popup]
 stepwise clear [--id <id> | --all]
+stepwise update [--check] [--version <tag>] [--from-source] [--skill-only] [--project] [--all-agents] [--force] [--json]
+stepwise uninstall [--yes] [--keep-data] [--project] [--dry-run] [--json]
+stepwise doctor [--json]
 ```
 
 ## License

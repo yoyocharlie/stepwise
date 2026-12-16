@@ -68,7 +68,7 @@ fn install_panic_hook() {
 pub fn run_ui(
     store: Store,
     explicit_id: Option<&str>,
-    theme_mode: ThemeMode,
+    theme_mode: Option<ThemeMode>,
 ) -> Result<(), String> {
     install_panic_hook();
     let _lock = store
@@ -97,6 +97,7 @@ pub fn run_ui(
             }
         }
 
+        app.on_tick();
         app.poll_external_changes();
     }
 

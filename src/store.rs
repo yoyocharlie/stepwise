@@ -1,10 +1,17 @@
 use crate::model::{slugify, utc_now_iso, Guide};
+use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UiConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct Store {
@@ -59,6 +66,24 @@ impl Store {
 
     fn lock_path(&self) -> PathBuf {
         self.root.join("tui.lock")
+    }
+
+    fn config_path(&self) -> PathBuf {
+        self.root.join("config.json")
+    }
+
+    pub fn load_config(&self) -> UiConfig {
+        fs::read_to_string(self.config_path())
+            .ok()
+            .and_then(|s| serde_json::from_str::<UiConfig>(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_config(&self, cfg: &UiConfig) -> io::Result<()> {
+        self.ensure_dirs()?;
+        let json = serde_json::to_string_pretty(cfg)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        atomic_write(&self.config_path(), json.as_bytes())
     }
 
     pub fn guide_path(&self, id: &str) -> PathBuf {
@@ -348,16 +373,8 @@ mod tests {
                 id: String::new(),
                 title: "Run build".to_string(),
                 action: Some("Compile release binary".to_string()),
-                urls: vec![],
-                path: vec![],
-                fields: vec![],
-                items: vec![],
-                inputs: vec![],
-                expect: None,
-                caution: None,
                 status: StepStatus::Pending,
-                note: None,
-                agent_note: None,
+                ..Step::default()
             }],
             revision: 0,
             updated_at: String::new(),

@@ -1,5 +1,6 @@
 mod cli;
 mod demo;
+mod manage;
 mod model;
 mod platform;
 mod store;

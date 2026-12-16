@@ -1,12 +1,13 @@
 use crate::demo::demo_guide;
 use crate::model::{utc_now_iso, CopyKind, Guide, HandoffEvent, HandoffReason, Step, StepStatus};
-use crate::platform::{copy_to_clipboard, open_url};
-use crate::store::Store;
+use crate::platform::{copy_to_clipboard, open_url, run_shell_command};
+use crate::store::{Store, UiConfig};
 use crate::ui::theme::{Theme, ThemeMode};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::Rect;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +29,14 @@ pub enum Mode {
         buffer: String,
         cursor: usize,
         mark_blocked: bool,
+    },
+    SendMessage {
+        buffer: String,
+        cursor: usize,
+    },
+    CommandPalette {
+        buffer: String,
+        cursor: usize,
     },
     Search {
         query: String,
@@ -90,13 +99,24 @@ pub enum HitAction {
     FocusSteps,
     FocusDetail,
     OpenUrl(String),
-    CopyText { label: String, text: String },
+    CopyText {
+        label: String,
+        text: String,
+    },
+    RunCommand {
+        label: String,
+        command: String,
+        is_verify: bool,
+    },
     EditInput(usize),
     ToggleDone,
     ToggleSkip,
     OpenBlockerNote,
     OpenNote,
+    OpenQuickMessage,
     SendHandoff,
+    CycleTheme,
+    ToggleZen,
     ToggleHelp,
     OpenGuidePicker,
     SelectPickerGuide(usize),
@@ -119,9 +139,34 @@ impl HitRegion {
     }
 }
 
+pub const PALETTE_COMMANDS: &[(&str, &str)] = &[
+    ("done", "Toggle current step done"),
+    ("skip", "Toggle current step skipped"),
+    ("block", "Mark step blocked (:block <reason>)"),
+    ("note", "Set step note (:note <text>)"),
+    ("send", "Send progress/message to Claude (:send [msg])"),
+    ("run", "Run focused or first shell command"),
+    ("verify", "Run step verify check"),
+    ("open", "Open focused or first URL"),
+    ("copy", "Copy focused item"),
+    ("export", "Copy full guide as Markdown"),
+    (
+        "theme",
+        "Switch theme (:theme tokyo|catppuccin|rose|nord|mono|ansi)",
+    ),
+    ("zen", "Toggle sidebar Zen focus mode"),
+    ("undo", "Undo last status change"),
+    ("guides", "Open guide switcher"),
+    ("demo", "Load interactive demo guide"),
+    ("help", "Show keyboard & mouse reference"),
+    ("quit", "Quit stepwise"),
+];
+
 pub struct App {
     pub store: Store,
+    pub theme_mode: ThemeMode,
     pub theme: Theme,
+    pub zen_mode: bool,
     pub guide: Option<Guide>,
     pub loaded_revision: u64,
     pub loaded_stamp: Option<(u128, u64)>,
@@ -136,6 +181,12 @@ pub struct App {
     pub pending_g: bool,
     pub undo_stack: Vec<(usize, StepStatus)>,
     pub toast: Option<(String, ToastKind, Instant)>,
+    pub copied_flash: Option<(String, Instant)>,
+    pub last_sync_at: Option<Instant>,
+    pub unread_agent_steps: HashSet<String>,
+    pub hover_pos: Option<(u16, u16)>,
+    pub started_at: Instant,
+    pub tick: u64,
     pub hits: Vec<HitRegion>,
     pub sidebar_rect: Rect,
     pub detail_rect: Rect,
@@ -144,7 +195,11 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(store: Store, explicit_id: Option<&str>, theme_mode: ThemeMode) -> Self {
+    pub fn new(store: Store, explicit_id: Option<&str>, cli_theme: Option<ThemeMode>) -> Self {
+        let cfg = store.load_config();
+        let theme_mode = ThemeMode::resolve(cli_theme, cfg.theme.as_deref());
+        let theme = Theme::from_mode(theme_mode);
+
         let cwd = std::env::current_dir()
             .ok()
             .map(|p| p.to_string_lossy().to_string());
@@ -163,7 +218,9 @@ impl App {
 
         Self {
             store,
-            theme: Theme::from_mode(theme_mode),
+            theme_mode,
+            theme,
+            zen_mode: false,
             guide,
             loaded_revision,
             loaded_stamp,
@@ -178,11 +235,52 @@ impl App {
             pending_g: false,
             undo_stack: Vec::new(),
             toast: None,
+            copied_flash: None,
+            last_sync_at: None,
+            unread_agent_steps: HashSet::new(),
+            hover_pos: None,
+            started_at: Instant::now(),
+            tick: 0,
             hits: Vec::new(),
             sidebar_rect: Rect::default(),
             detail_rect: Rect::default(),
             action_line_ranges: Vec::new(),
             should_quit: false,
+        }
+    }
+
+    pub fn on_tick(&mut self) {
+        self.tick = self.tick.wrapping_add(1);
+    }
+
+    pub fn is_recently_synced(&self) -> bool {
+        self.last_sync_at
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(2400))
+    }
+
+    pub fn is_recently_copied(&self, text: &str) -> bool {
+        self.copied_flash.as_ref().is_some_and(|(copied, at)| {
+            copied == text && at.elapsed() < Duration::from_millis(1600)
+        })
+    }
+
+    pub fn is_hovered(&self, rect: Rect) -> bool {
+        let Some((col, row)) = self.hover_pos else {
+            return false;
+        };
+        rect_contains(rect, col, row)
+    }
+
+    pub fn elapsed_label(&self) -> String {
+        let secs = self.started_at.elapsed().as_secs();
+        let mins = secs / 60;
+        let rem = secs % 60;
+        if mins >= 60 {
+            let hrs = mins / 60;
+            let m = mins % 60;
+            format!("{hrs}h {m:02}m")
+        } else {
+            format!("{mins:02}:{rem:02}")
         }
     }
 
@@ -267,7 +365,13 @@ impl App {
     }
 
     pub fn poll_external_changes(&mut self) {
-        if matches!(self.mode, Mode::InsertInput { .. } | Mode::EditNote { .. }) {
+        if matches!(
+            self.mode,
+            Mode::InsertInput { .. }
+                | Mode::EditNote { .. }
+                | Mode::SendMessage { .. }
+                | Mode::CommandPalette { .. }
+        ) {
             return;
         }
 
@@ -279,18 +383,19 @@ impl App {
                 if let Ok(new_guide) = self.store.load_guide(cur_id) {
                     let title = new_guide.title.clone();
                     self.switch_to_loaded_guide(new_guide);
-                    self.set_toast(format!("◆ Loaded: {title}"), ToastKind::Info);
+                    self.last_sync_at = Some(Instant::now());
+                    self.set_toast(format!("✦ Loaded: {title}"), ToastKind::Info);
                     return;
                 }
             }
         }
 
         let Some(ref id) = active_id else {
-            // If we didn't have a guide yet, try resolving again.
             if let Ok(Some(new_guide)) = self.store.resolve_active_guide(None, None) {
                 let title = new_guide.title.clone();
                 self.switch_to_loaded_guide(new_guide);
-                self.set_toast(format!("◆ Loaded: {title}"), ToastKind::Info);
+                self.last_sync_at = Some(Instant::now());
+                self.set_toast(format!("✦ Loaded: {title}"), ToastKind::Info);
             }
             return;
         };
@@ -300,6 +405,32 @@ impl App {
             if let Ok(disk_guide) = self.store.load_guide(id) {
                 self.loaded_stamp = stamp;
                 if disk_guide.revision > self.loaded_revision {
+                    let mut reply_step: Option<usize> = None;
+                    let mut added_count = 0usize;
+
+                    if let Some(ref old_guide) = self.guide {
+                        let old_map: HashMap<&str, &Step> =
+                            old_guide.steps.iter().map(|s| (s.id.as_str(), s)).collect();
+                        for (idx, step) in disk_guide.steps.iter().enumerate() {
+                            match old_map.get(step.id.as_str()) {
+                                None => {
+                                    added_count += 1;
+                                    self.unread_agent_steps.insert(step.id.clone());
+                                }
+                                Some(prev) => {
+                                    if step.agent_note != prev.agent_note
+                                        && step.agent_note.is_some()
+                                    {
+                                        reply_step = Some(idx + 1);
+                                        if idx != self.selected_step {
+                                            self.unread_agent_steps.insert(step.id.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     let step_count = disk_guide.steps.len();
                     self.loaded_revision = disk_guide.revision;
                     self.guide = Some(disk_guide);
@@ -309,7 +440,21 @@ impl App {
                         self.selected_step = step_count - 1;
                     }
                     self.clamp_action_index();
-                    self.set_toast("◆ Updated by agent", ToastKind::Info);
+                    self.last_sync_at = Some(Instant::now());
+
+                    if let Some(step_num) = reply_step {
+                        self.set_toast(
+                            format!("◆ Claude replied on Step {step_num}"),
+                            ToastKind::Info,
+                        );
+                    } else if added_count > 0 {
+                        self.set_toast(
+                            format!("✦ Claude added {added_count} step(s)"),
+                            ToastKind::Info,
+                        );
+                    } else {
+                        self.set_toast("✦ Updated by agent", ToastKind::Info);
+                    }
                 }
             }
         }
@@ -322,6 +467,8 @@ impl App {
         self.selected_action = 0;
         self.detail_scroll = 0;
         self.undo_stack.clear();
+        self.unread_agent_steps.clear();
+        self.started_at = Instant::now();
         self.guide = Some(guide);
     }
 
@@ -359,6 +506,8 @@ impl App {
             Mode::Normal => self.handle_normal_key(key),
             Mode::InsertInput { .. } => self.handle_insert_key(key),
             Mode::EditNote { .. } => self.handle_note_key(key),
+            Mode::SendMessage { .. } => self.handle_send_message_key(key),
+            Mode::CommandPalette { .. } => self.handle_palette_key(key),
             Mode::Search { .. } => self.handle_search_key(key),
             Mode::GuidePicker { .. } => self.handle_picker_key(key),
             Mode::Help => {
@@ -375,7 +524,6 @@ impl App {
     fn handle_normal_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
-        // Handle Vim `gg` chord
         if self.pending_g {
             self.pending_g = false;
             if key.code == KeyCode::Char('g') && !ctrl {
@@ -409,17 +557,23 @@ impl App {
             KeyCode::Char('G') => self.jump_last(),
             KeyCode::Char('j') | KeyCode::Down => self.move_down(),
             KeyCode::Char('k') | KeyCode::Up => self.move_up(),
-            KeyCode::Char('h') | KeyCode::Left => self.focus = Focus::Steps,
+            KeyCode::Char('h') | KeyCode::Left => {
+                if !self.zen_mode {
+                    self.focus = Focus::Steps;
+                }
+            }
             KeyCode::Char('l') | KeyCode::Right => {
                 self.focus = Focus::Detail;
                 self.clamp_action_index();
             }
             KeyCode::Tab => {
-                self.focus = match self.focus {
-                    Focus::Steps => Focus::Detail,
-                    Focus::Detail => Focus::Steps,
-                };
-                self.clamp_action_index();
+                if !self.zen_mode {
+                    self.focus = match self.focus {
+                        Focus::Steps => Focus::Detail,
+                        Focus::Detail => Focus::Steps,
+                    };
+                    self.clamp_action_index();
+                }
             }
             KeyCode::Char('J') | KeyCode::PageDown => self.scroll_detail(4),
             KeyCode::Char('K') | KeyCode::PageUp => self.scroll_detail(-4),
@@ -431,12 +585,23 @@ impl App {
             KeyCode::Char('s') => self.toggle_current_skipped(),
             KeyCode::Char('b') => self.open_note_modal(true),
             KeyCode::Char('n') => self.open_note_modal(false),
+            KeyCode::Char('m') => self.open_quick_message_modal(),
+            KeyCode::Char(':') => {
+                self.mode = Mode::CommandPalette {
+                    buffer: String::new(),
+                    cursor: 0,
+                };
+            }
             KeyCode::Char('u') => self.undo_last(),
             KeyCode::Char('o') => self.open_focused_or_first_url(),
             KeyCode::Char('y') => self.copy_focused_or_first_item(),
             KeyCode::Char('Y') => self.copy_full_step(),
+            KeyCode::Char('x') => self.run_focused_or_first_command(),
+            KeyCode::Char('v') => self.run_step_verify(),
             KeyCode::Char('i') => self.enter_insert_mode(None),
-            KeyCode::Char('S') => self.send_handoff(),
+            KeyCode::Char('S') => self.send_handoff(None),
+            KeyCode::Char('t') => self.cycle_theme(),
+            KeyCode::Char('z') => self.toggle_zen_mode(),
             KeyCode::Char('/') => {
                 self.mode = Mode::Search {
                     query: String::new(),
@@ -479,43 +644,40 @@ impl App {
                     return;
                 }
                 KeyCode::Char('a') => {
-                    cursor = 0;
                     self.mode = Mode::InsertInput {
                         input_idx,
                         buffer,
-                        cursor,
+                        cursor: 0,
                         reveal,
                     };
                     return;
                 }
                 KeyCode::Char('e') => {
-                    cursor = buffer.len();
+                    let len = buffer.len();
                     self.mode = Mode::InsertInput {
                         input_idx,
                         buffer,
-                        cursor,
+                        cursor: len,
                         reveal,
                     };
                     return;
                 }
                 KeyCode::Char('u') => {
                     buffer.drain(..cursor);
-                    cursor = 0;
                     self.mode = Mode::InsertInput {
                         input_idx,
                         buffer,
-                        cursor,
+                        cursor: 0,
                         reveal,
                     };
                     return;
                 }
                 KeyCode::Char('w') => {
                     let new_cursor = delete_prev_word(&mut buffer, cursor);
-                    cursor = new_cursor;
                     self.mode = Mode::InsertInput {
                         input_idx,
                         buffer,
-                        cursor,
+                        cursor: new_cursor,
                         reveal,
                     };
                     return;
@@ -624,120 +786,171 @@ impl App {
             return;
         };
 
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        if ctrl {
-            match key.code {
-                KeyCode::Char('a') => {
-                    self.mode = Mode::EditNote {
-                        buffer,
-                        cursor: 0,
-                        mark_blocked,
-                    };
-                    return;
-                }
-                KeyCode::Char('e') => {
-                    let len = buffer.len();
-                    self.mode = Mode::EditNote {
-                        buffer,
-                        cursor: len,
-                        mark_blocked,
-                    };
-                    return;
-                }
-                KeyCode::Char('u') => {
-                    buffer.drain(..cursor);
-                    self.mode = Mode::EditNote {
-                        buffer,
-                        cursor: 0,
-                        mark_blocked,
-                    };
-                    return;
-                }
-                KeyCode::Char('w') => {
-                    let new_cursor = delete_prev_word(&mut buffer, cursor);
-                    self.mode = Mode::EditNote {
-                        buffer,
-                        cursor: new_cursor,
-                        mark_blocked,
-                    };
-                    return;
-                }
-                _ => {}
-            }
+        if apply_line_edit_key(&mut buffer, &mut cursor, key) {
+            self.mode = Mode::EditNote {
+                buffer,
+                cursor,
+                mark_blocked,
+            };
+            return;
         }
 
         match key.code {
-            KeyCode::Esc => {
-                self.mode = Mode::Normal;
-            }
+            KeyCode::Esc => self.mode = Mode::Normal,
             KeyCode::Enter => {
                 self.save_note_value(buffer, mark_blocked);
                 self.mode = Mode::Normal;
             }
-            KeyCode::Left => {
-                cursor = prev_char_boundary(&buffer, cursor);
-                self.mode = Mode::EditNote {
-                    buffer,
-                    cursor,
-                    mark_blocked,
-                };
-            }
-            KeyCode::Right => {
-                cursor = next_char_boundary(&buffer, cursor);
-                self.mode = Mode::EditNote {
-                    buffer,
-                    cursor,
-                    mark_blocked,
-                };
-            }
-            KeyCode::Home => {
-                self.mode = Mode::EditNote {
-                    buffer,
-                    cursor: 0,
-                    mark_blocked,
-                };
-            }
-            KeyCode::End => {
-                let len = buffer.len();
-                self.mode = Mode::EditNote {
-                    buffer,
-                    cursor: len,
-                    mark_blocked,
-                };
-            }
-            KeyCode::Backspace => {
-                if cursor > 0 {
-                    let prev = prev_char_boundary(&buffer, cursor);
-                    buffer.drain(prev..cursor);
-                    cursor = prev;
+            _ => {}
+        }
+    }
+
+    fn handle_send_message_key(&mut self, key: KeyEvent) {
+        let Mode::SendMessage {
+            mut buffer,
+            mut cursor,
+        } = self.mode.clone()
+        else {
+            return;
+        };
+
+        if apply_line_edit_key(&mut buffer, &mut cursor, key) {
+            self.mode = Mode::SendMessage { buffer, cursor };
+            return;
+        }
+
+        match key.code {
+            KeyCode::Esc => self.mode = Mode::Normal,
+            KeyCode::Enter => {
+                let msg = buffer.trim().to_string();
+                self.mode = Mode::Normal;
+                if msg.is_empty() {
+                    self.send_handoff(None);
+                } else {
+                    self.send_handoff(Some(msg));
                 }
-                self.mode = Mode::EditNote {
-                    buffer,
-                    cursor,
-                    mark_blocked,
-                };
-            }
-            KeyCode::Delete => {
-                if cursor < buffer.len() {
-                    let next = next_char_boundary(&buffer, cursor);
-                    buffer.drain(cursor..next);
-                }
-                self.mode = Mode::EditNote {
-                    buffer,
-                    cursor,
-                    mark_blocked,
-                };
-            }
-            KeyCode::Char(c) if !ctrl => {
-                buffer.insert(cursor, c);
-                cursor += c.len_utf8();
-                self.mode = Mode::EditNote {
-                    buffer,
-                    cursor,
-                    mark_blocked,
-                };
             }
             _ => {}
+        }
+    }
+
+    fn handle_palette_key(&mut self, key: KeyEvent) {
+        let Mode::CommandPalette {
+            mut buffer,
+            mut cursor,
+        } = self.mode.clone()
+        else {
+            return;
+        };
+
+        if key.code == KeyCode::Tab {
+            if let Some((cmd, _)) = palette_suggestion(&buffer) {
+                let completed = cmd.to_string();
+                let len = completed.len();
+                self.mode = Mode::CommandPalette {
+                    buffer: completed,
+                    cursor: len,
+                };
+            }
+            return;
+        }
+
+        if apply_line_edit_key(&mut buffer, &mut cursor, key) {
+            self.mode = Mode::CommandPalette { buffer, cursor };
+            return;
+        }
+
+        match key.code {
+            KeyCode::Esc => self.mode = Mode::Normal,
+            KeyCode::Enter => {
+                let cmd = buffer.trim().to_string();
+                self.mode = Mode::Normal;
+                if !cmd.is_empty() {
+                    self.execute_palette_command(&cmd);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn execute_palette_command(&mut self, raw: &str) {
+        let trimmed = raw.trim().trim_start_matches(':');
+        if trimmed.is_empty() {
+            return;
+        }
+
+        // Pure Vim `:3` jumps directly to step 3!
+        if let Ok(one_based) = trimmed.parse::<usize>() {
+            let total = self.guide.as_ref().map(|g| g.steps.len()).unwrap_or(0);
+            if one_based >= 1 && one_based <= total {
+                self.select_step(one_based - 1);
+                self.set_toast(format!("Jumped to step {one_based}"), ToastKind::Info);
+            } else {
+                self.set_toast(
+                    format!("Step {one_based} out of range (1..={total})"),
+                    ToastKind::Warn,
+                );
+            }
+            return;
+        }
+
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
+        let arg = parts.next().map(str::trim).unwrap_or("");
+
+        match cmd.as_str() {
+            "q" | "quit" | "wq" | "x" => self.should_quit = true,
+            "done" | "d" => self.toggle_current_done(),
+            "skip" => self.toggle_current_skipped(),
+            "undo" | "u" => self.undo_last(),
+            "block" | "stuck" => {
+                if arg.is_empty() {
+                    self.open_note_modal(true);
+                } else {
+                    self.save_note_value(arg.to_string(), true);
+                }
+            }
+            "note" => {
+                if arg.is_empty() {
+                    self.open_note_modal(false);
+                } else {
+                    self.save_note_value(arg.to_string(), false);
+                }
+            }
+            "send" | "msg" | "handoff" => {
+                if arg.is_empty() {
+                    self.send_handoff(None);
+                } else {
+                    self.send_handoff(Some(arg.to_string()));
+                }
+            }
+            "run" => self.run_focused_or_first_command(),
+            "verify" | "check" => self.run_step_verify(),
+            "open" | "o" => self.open_focused_or_first_url(),
+            "copy" | "y" => self.copy_focused_or_first_item(),
+            "export" => self.export_guide_markdown(),
+            "theme" => {
+                if arg.is_empty() {
+                    self.cycle_theme();
+                } else if let Some(mode) = ThemeMode::from_name(arg) {
+                    self.apply_theme(mode);
+                } else {
+                    self.set_toast(
+                        "Themes: tokyo, catppuccin, rose, nord, mono, ansi",
+                        ToastKind::Warn,
+                    );
+                }
+            }
+            "zen" | "z" => self.toggle_zen_mode(),
+            "guides" | "picker" | "p" => self.open_guide_picker(),
+            "demo" => self.load_demo_guide(),
+            "help" | "h" => self.mode = Mode::Help,
+            _ => {
+                self.set_toast(
+                    format!("Unknown command :{cmd} (try :help, :theme, :send, :run, :zen)"),
+                    ToastKind::Warn,
+                );
+            }
         }
     }
 
@@ -747,18 +960,9 @@ impl App {
         };
 
         match key.code {
-            KeyCode::Esc => {
-                self.mode = Mode::Normal;
-            }
-            KeyCode::Enter => {
-                self.mode = Mode::Normal;
-            }
-            KeyCode::Down => {
-                self.move_step_in_visible(1);
-            }
-            KeyCode::Up => {
-                self.move_step_in_visible(-1);
-            }
+            KeyCode::Esc | KeyCode::Enter => self.mode = Mode::Normal,
+            KeyCode::Down => self.move_step_in_visible(1),
+            KeyCode::Up => self.move_step_in_visible(-1),
             KeyCode::Backspace => {
                 query.pop();
                 self.mode = Mode::Search { query };
@@ -783,9 +987,7 @@ impl App {
         };
 
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => {
-                self.mode = Mode::Normal;
-            }
+            KeyCode::Esc | KeyCode::Char('q') => self.mode = Mode::Normal,
             KeyCode::Char('j') | KeyCode::Down => {
                 if !guides.is_empty() {
                     selected = (selected + 1).min(guides.len() - 1);
@@ -812,11 +1014,10 @@ impl App {
     fn handle_paste(&mut self, text: String) {
         let clean = text.trim_matches(['\r', '\n']).replace(['\r', '\n'], " ");
         match &mut self.mode {
-            Mode::InsertInput { buffer, cursor, .. } => {
-                buffer.insert_str(*cursor, &clean);
-                *cursor += clean.len();
-            }
-            Mode::EditNote { buffer, cursor, .. } => {
+            Mode::InsertInput { buffer, cursor, .. }
+            | Mode::EditNote { buffer, cursor, .. }
+            | Mode::SendMessage { buffer, cursor }
+            | Mode::CommandPalette { buffer, cursor } => {
                 buffer.insert_str(*cursor, &clean);
                 *cursor += clean.len();
             }
@@ -833,7 +1034,11 @@ impl App {
         let row = mouse.row;
 
         match mouse.kind {
+            MouseEventKind::Moved => {
+                self.hover_pos = Some((col, row));
+            }
             MouseEventKind::Down(MouseButton::Left) => {
+                self.hover_pos = Some((col, row));
                 for hit in self.hits.iter().rev() {
                     if hit.contains(col, row) {
                         let action = hit.action.clone();
@@ -870,12 +1075,20 @@ impl App {
             HitAction::FocusDetail => self.focus = Focus::Detail,
             HitAction::OpenUrl(url) => self.trigger_open_url(&url),
             HitAction::CopyText { label, text } => self.trigger_copy(&label, &text),
+            HitAction::RunCommand {
+                label,
+                command,
+                is_verify,
+            } => self.execute_step_command(&label, &command, is_verify),
             HitAction::EditInput(idx) => self.enter_insert_mode(Some(idx)),
             HitAction::ToggleDone => self.toggle_current_done(),
             HitAction::ToggleSkip => self.toggle_current_skipped(),
             HitAction::OpenBlockerNote => self.open_note_modal(true),
             HitAction::OpenNote => self.open_note_modal(false),
-            HitAction::SendHandoff => self.send_handoff(),
+            HitAction::OpenQuickMessage => self.open_quick_message_modal(),
+            HitAction::SendHandoff => self.send_handoff(None),
+            HitAction::CycleTheme => self.cycle_theme(),
+            HitAction::ToggleZen => self.toggle_zen_mode(),
             HitAction::ToggleHelp => {
                 self.mode = if self.mode == Mode::Help {
                     Mode::Normal
@@ -902,10 +1115,20 @@ impl App {
 
     fn select_step(&mut self, idx: usize) {
         let len = self.guide.as_ref().map(|g| g.steps.len()).unwrap_or(0);
-        if idx < len && idx != self.selected_step {
-            self.selected_step = idx;
-            self.selected_action = 0;
-            self.detail_scroll = 0;
+        if idx < len {
+            if let Some(step_id) = self
+                .guide
+                .as_ref()
+                .and_then(|g| g.steps.get(idx))
+                .map(|s| s.id.clone())
+            {
+                self.unread_agent_steps.remove(&step_id);
+            }
+            if idx != self.selected_step {
+                self.selected_step = idx;
+                self.selected_action = 0;
+                self.detail_scroll = 0;
+            }
         }
     }
 
@@ -1022,6 +1245,41 @@ impl App {
         }
     }
 
+    fn cycle_theme(&mut self) {
+        let next = self.theme_mode.next();
+        self.apply_theme(next);
+    }
+
+    fn apply_theme(&mut self, mode: ThemeMode) {
+        let resolved = if mode == ThemeMode::Auto {
+            ThemeMode::resolve(None, None)
+        } else {
+            mode
+        };
+        self.theme_mode = resolved;
+        self.theme = Theme::from_mode(resolved);
+        let _ = self.store.save_config(&UiConfig {
+            theme: Some(resolved.key().to_string()),
+        });
+        self.set_toast(
+            format!("◐ Theme: {}", resolved.display_name()),
+            ToastKind::Info,
+        );
+    }
+
+    fn toggle_zen_mode(&mut self) {
+        self.zen_mode = !self.zen_mode;
+        if self.zen_mode {
+            self.focus = Focus::Detail;
+            self.set_toast(
+                "◫ Zen mode on (press z to restore sidebar)",
+                ToastKind::Info,
+            );
+        } else {
+            self.set_toast("◫ Sidebar restored", ToastKind::Info);
+        }
+    }
+
     fn toggle_current_done(&mut self) {
         let Some(ref mut guide) = self.guide else {
             return;
@@ -1052,21 +1310,11 @@ impl App {
             });
         }
 
-        let next_undone = if next_status == StepStatus::Done {
-            next_unfinished_after(guide, self.selected_step)
-        } else {
-            None
-        };
-
         self.persist_guide();
-
-        if let Some(next_idx) = next_undone {
-            self.select_step(next_idx);
-        }
 
         if all_done {
             self.set_toast(
-                "✓ All steps done! Press S or return to Claude",
+                "✦ All steps complete! Press S to hand off to Claude",
                 ToastKind::Success,
             );
         } else if next_status == StepStatus::Done {
@@ -1093,17 +1341,8 @@ impl App {
         };
         step.status = next_status;
         let step_num = self.selected_step + 1;
-        let next_undone = if next_status == StepStatus::Skipped {
-            next_unfinished_after(guide, self.selected_step)
-        } else {
-            None
-        };
 
         self.persist_guide();
-
-        if let Some(next_idx) = next_undone {
-            self.select_step(next_idx);
-        }
 
         self.set_toast(
             if next_status == StepStatus::Skipped {
@@ -1126,7 +1365,6 @@ impl App {
         if let Some(step) = guide.steps.get_mut(idx) {
             step.status = prev_status;
             self.persist_guide();
-            self.select_step(idx);
             self.set_toast(
                 format!("Restored step {} → {}", idx + 1, prev_status),
                 ToastKind::Info,
@@ -1144,6 +1382,17 @@ impl App {
             buffer: existing,
             cursor,
             mark_blocked,
+        };
+    }
+
+    fn open_quick_message_modal(&mut self) {
+        if self.guide.is_none() {
+            self.set_toast("No active guide", ToastKind::Warn);
+            return;
+        }
+        self.mode = Mode::SendMessage {
+            buffer: String::new(),
+            cursor: 0,
         };
     }
 
@@ -1179,7 +1428,7 @@ impl App {
                 timestamp: utc_now_iso(),
             });
             self.persist_guide();
-            self.set_toast("! Marked blocked & alerted agent", ToastKind::Warn);
+            self.set_toast("! Marked blocked & alerted Claude", ToastKind::Warn);
         } else {
             self.persist_guide();
             self.set_toast("✓ Note saved", ToastKind::Success);
@@ -1192,7 +1441,7 @@ impl App {
         };
         if step.inputs.is_empty() {
             self.set_toast(
-                "No input fields in this step (press n for a note)",
+                "No input fields in this step (press n for a note or m to message Claude)",
                 ToastKind::Info,
             );
             return;
@@ -1272,6 +1521,100 @@ impl App {
         }
     }
 
+    fn run_focused_or_first_command(&mut self) {
+        let items = self.current_action_items();
+        if let Some(ActionItem::CopyBlock {
+            kind: CopyKind::Command,
+            label,
+            content,
+            ..
+        }) = items.get(self.selected_action)
+        {
+            let lbl = label.clone().unwrap_or_else(|| "Command".to_string());
+            let cmd = content.clone();
+            self.execute_step_command(&lbl, &cmd, false);
+            return;
+        }
+        for item in items {
+            if let ActionItem::CopyBlock {
+                kind: CopyKind::Command,
+                label,
+                content,
+                ..
+            } = item
+            {
+                let lbl = label.unwrap_or_else(|| "Command".to_string());
+                self.execute_step_command(&lbl, &content, false);
+                return;
+            }
+        }
+        if let Some(verify) = self.current_step().and_then(|s| s.verify.clone()) {
+            self.execute_step_command("Verify", &verify, true);
+            return;
+        }
+        self.set_toast("No runnable command in this step", ToastKind::Warn);
+    }
+
+    fn run_step_verify(&mut self) {
+        let Some(verify) = self.current_step().and_then(|s| s.verify.clone()) else {
+            self.set_toast(
+                "No verify check on this step (press x to run a command)",
+                ToastKind::Info,
+            );
+            return;
+        };
+        self.execute_step_command("Verify", &verify, true);
+    }
+
+    fn execute_step_command(&mut self, label: &str, cmd: &str, is_verify: bool) {
+        let cwd = self.guide.as_ref().and_then(|g| g.cwd.clone());
+        let result = run_shell_command(cmd, cwd.as_deref(), 15);
+        let code = result.exit_code;
+        let ms = result.duration_ms;
+
+        let mut marked_done = false;
+        if let Some(ref mut guide) = self.guide {
+            if let Some(step) = guide.steps.get_mut(self.selected_step) {
+                step.last_output = Some(result);
+                if is_verify && code == 0 && step.status != StepStatus::Done {
+                    self.undo_stack.push((self.selected_step, step.status));
+                    step.status = StepStatus::Done;
+                    marked_done = true;
+                }
+            }
+            if marked_done && guide.all_finished() {
+                let next_seq = guide.handoff.as_ref().map(|h| h.sequence + 1).unwrap_or(1);
+                guide.handoff = Some(HandoffEvent {
+                    sequence: next_seq,
+                    reason: HandoffReason::Completed,
+                    step_id: Some(guide.steps[self.selected_step].id.clone()),
+                    message: Some("All steps verified & completed".to_string()),
+                    timestamp: utc_now_iso(),
+                });
+            }
+        }
+        self.persist_guide();
+
+        if code == 0 {
+            if marked_done {
+                self.set_toast(
+                    format!("✓ Verified ({ms}ms) — step marked done!"),
+                    ToastKind::Success,
+                );
+            } else {
+                self.set_toast(
+                    format!("✓ {label} exited 0 ({ms}ms) — output saved for Claude"),
+                    ToastKind::Success,
+                );
+            }
+        } else {
+            self.set_toast(
+                format!("! {label} exited {code} ({ms}ms) — press S to send output to Claude"),
+                ToastKind::Warn,
+            );
+        }
+    }
+
     fn open_focused_or_first_url(&mut self) {
         let items = self.current_action_items();
         if let Some(ActionItem::Url { url, .. }) = items.get(self.selected_action) {
@@ -1313,7 +1656,6 @@ impl App {
                 ActionItem::Input { .. } => {}
             }
         }
-        // Otherwise pick first copyable block, field, or URL
         for item in items {
             match item {
                 ActionItem::CopyBlock {
@@ -1347,6 +1689,15 @@ impl App {
         self.trigger_copy(&format!("Step {}", self.selected_step + 1), &text);
     }
 
+    fn export_guide_markdown(&mut self) {
+        let Some(ref guide) = self.guide else {
+            self.set_toast("No active guide to export", ToastKind::Warn);
+            return;
+        };
+        let md = guide.format_export_markdown();
+        self.trigger_copy("Full guide Markdown", &md);
+    }
+
     fn trigger_open_url(&mut self, url: &str) {
         match open_url(url) {
             Ok(()) => self.set_toast(
@@ -1360,19 +1711,22 @@ impl App {
     fn trigger_copy(&mut self, label: &str, text: &str) {
         match copy_to_clipboard(text) {
             Ok(method) => {
-                self.set_toast(format!("✓ Copied {label} ({method})"), ToastKind::Success)
+                self.copied_flash = Some((text.to_string(), Instant::now()));
+                self.set_toast(format!("✓ Copied {label} ({method})"), ToastKind::Success);
             }
             Err(e) => self.set_toast(e, ToastKind::Error),
         }
     }
 
-    fn send_handoff(&mut self) {
+    fn send_handoff(&mut self, custom_message: Option<String>) {
         let Some(ref mut guide) = self.guide else {
             self.set_toast("No active guide", ToastKind::Warn);
             return;
         };
         let (done, total) = guide.progress();
-        let reason = if guide.all_finished() {
+        let reason = if custom_message.is_some() {
+            HandoffReason::Ping
+        } else if guide.all_finished() {
             HandoffReason::Completed
         } else if guide.any_blocked() {
             HandoffReason::Blocked
@@ -1381,18 +1735,25 @@ impl App {
         };
         let next_seq = guide.handoff.as_ref().map(|h| h.sequence + 1).unwrap_or(1);
         let step_id = guide.steps.get(self.selected_step).map(|s| s.id.clone());
+        let has_custom = custom_message.is_some();
         guide.handoff = Some(HandoffEvent {
             sequence: next_seq,
             reason,
             step_id,
-            message: Some(format!("Progress {done}/{total} sent from TUI")),
+            message: Some(
+                custom_message.unwrap_or_else(|| format!("Progress {done}/{total} sent from TUI")),
+            ),
             timestamp: utc_now_iso(),
         });
         self.persist_guide();
-        self.set_toast(
-            format!("↗ Sent progress to agent ({done}/{total})"),
-            ToastKind::Success,
-        );
+        if has_custom {
+            self.set_toast("↗ Message sent to Claude", ToastKind::Success);
+        } else {
+            self.set_toast(
+                format!("↗ Sent progress to Claude ({done}/{total})"),
+                ToastKind::Success,
+            );
+        }
     }
 
     fn open_guide_picker(&mut self) {
@@ -1432,7 +1793,85 @@ impl App {
         }
         let _ = self.store.set_current(&guide.id);
         self.switch_to_loaded_guide(guide);
-        self.set_toast("◆ Loaded interactive demo", ToastKind::Success);
+        self.set_toast("✦ Loaded interactive demo", ToastKind::Success);
+    }
+}
+
+pub fn palette_suggestion(buffer: &str) -> Option<(&'static str, &'static str)> {
+    let q = buffer.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    let head = q.split_whitespace().next().unwrap_or("");
+    PALETTE_COMMANDS
+        .iter()
+        .copied()
+        .find(|(name, _)| name.starts_with(head))
+}
+
+fn apply_line_edit_key(buffer: &mut String, cursor: &mut usize, key: KeyEvent) -> bool {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    if ctrl {
+        match key.code {
+            KeyCode::Char('a') => {
+                *cursor = 0;
+                return true;
+            }
+            KeyCode::Char('e') => {
+                *cursor = buffer.len();
+                return true;
+            }
+            KeyCode::Char('u') => {
+                buffer.drain(..*cursor);
+                *cursor = 0;
+                return true;
+            }
+            KeyCode::Char('w') => {
+                *cursor = delete_prev_word(buffer, *cursor);
+                return true;
+            }
+            _ => return false,
+        }
+    }
+
+    match key.code {
+        KeyCode::Left => {
+            *cursor = prev_char_boundary(buffer, *cursor);
+            true
+        }
+        KeyCode::Right => {
+            *cursor = next_char_boundary(buffer, *cursor);
+            true
+        }
+        KeyCode::Home => {
+            *cursor = 0;
+            true
+        }
+        KeyCode::End => {
+            *cursor = buffer.len();
+            true
+        }
+        KeyCode::Backspace => {
+            if *cursor > 0 {
+                let prev = prev_char_boundary(buffer, *cursor);
+                buffer.drain(prev..*cursor);
+                *cursor = prev;
+            }
+            true
+        }
+        KeyCode::Delete => {
+            if *cursor < buffer.len() {
+                let next = next_char_boundary(buffer, *cursor);
+                buffer.drain(*cursor..next);
+            }
+            true
+        }
+        KeyCode::Char(c) => {
+            buffer.insert(*cursor, c);
+            *cursor += c.len_utf8();
+            true
+        }
+        _ => false,
     }
 }
 
@@ -1448,17 +1887,6 @@ fn first_unfinished_step(guide: &Guide) -> Option<usize> {
                 .position(|s| s.status == StepStatus::Active)
         })
         .or_else(|| guide.steps.iter().position(|s| !s.status.is_finished()))
-}
-
-fn next_unfinished_after(guide: &Guide, current: usize) -> Option<usize> {
-    let total = guide.steps.len();
-    for offset in 1..=total {
-        let idx = (current + offset) % total;
-        if idx != current && !guide.steps[idx].status.is_finished() {
-            return Some(idx);
-        }
-    }
-    None
 }
 
 fn step_matches_query(step: &Step, query: &str) -> bool {

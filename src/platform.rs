@@ -1,10 +1,13 @@
+use crate::model::{utc_now_iso, CommandResult};
 use crate::store::Store;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use clap::ValueEnum;
 use std::env;
 use std::fs::OpenOptions;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 pub enum PaneMode {
@@ -261,4 +264,175 @@ fn build_shell_cmd(state_dir: &str, exe: &str, args: &[String]) -> String {
 fn shell_quote(s: &str) -> String {
     let escaped = s.replace('\'', "'\\''");
     format!("'{escaped}'")
+}
+
+pub fn run_shell_command(cmd: &str, cwd: Option<&str>, timeout_secs: u64) -> CommandResult {
+    let started = Instant::now();
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", cmd])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    if let Some(dir) = cwd {
+        let p = Path::new(dir);
+        if p.is_dir() {
+            command.current_dir(p);
+        }
+    }
+
+    let Ok(mut child) = command.spawn() else {
+        return CommandResult {
+            command: cmd.to_string(),
+            exit_code: 127,
+            stdout: String::new(),
+            stderr: "Failed to spawn sh".to_string(),
+            duration_ms: started.elapsed().as_millis() as u64,
+            ran_at: utc_now_iso(),
+        };
+    };
+
+    let stdout_handle = child
+        .stdout
+        .take()
+        .map(|mut pipe| std::thread::spawn(move || read_bounded(&mut pipe, 8192)));
+    let stderr_handle = child
+        .stderr
+        .take()
+        .map(|mut pipe| std::thread::spawn(move || read_bounded(&mut pipe, 8192)));
+
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
+    let mut timed_out = false;
+    let exit_code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code().unwrap_or(1),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break 124;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => break 1,
+        }
+    };
+
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let mut stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    if timed_out {
+        if !stderr.is_empty() {
+            stderr.push('\n');
+        }
+        stderr.push_str(&format!("Command timed out after {timeout_secs}s"));
+    }
+
+    CommandResult {
+        command: cmd.to_string(),
+        exit_code,
+        stdout: stdout.trim_end().to_string(),
+        stderr: stderr.trim_end().to_string(),
+        duration_ms: started.elapsed().as_millis() as u64,
+        ran_at: utc_now_iso(),
+    }
+}
+
+fn read_bounded<R: Read>(reader: &mut R, limit: usize) -> String {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    let mut truncated = false;
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if buf.len() < limit {
+                    let take = (limit - buf.len()).min(n);
+                    buf.extend_from_slice(&chunk[..take]);
+                    if take < n {
+                        truncated = true;
+                    }
+                } else {
+                    truncated = true;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let mut text = String::from_utf8_lossy(&buf).to_string();
+    if truncated {
+        text.push_str("\n… [truncated]");
+    }
+    text
+}
+
+pub fn command_exists(name: &str) -> bool {
+    let Some(path_var) = env::var_os("PATH") else {
+        return false;
+    };
+    for dir in env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn detect_clipboard_tool() -> &'static str {
+    if cfg!(target_os = "macos") && command_exists("pbcopy") {
+        return "pbcopy + OSC 52";
+    }
+    if env::var_os("WSL_DISTRO_NAME").is_some() && command_exists("clip.exe") {
+        return "clip.exe + OSC 52";
+    }
+    if env::var_os("WAYLAND_DISPLAY").is_some() && command_exists("wl-copy") {
+        return "wl-copy + OSC 52";
+    }
+    if env::var_os("DISPLAY").is_some() {
+        if command_exists("xclip") {
+            return "xclip + OSC 52";
+        }
+        if command_exists("xsel") {
+            return "xsel + OSC 52";
+        }
+    }
+    "OSC 52 (terminal)"
+}
+
+pub fn detect_browser_tool() -> &'static str {
+    if cfg!(target_os = "macos") {
+        return "open";
+    }
+    if env::var_os("WSL_DISTRO_NAME").is_some() {
+        if command_exists("wslview") {
+            return "wslview";
+        }
+        return "cmd.exe";
+    }
+    if command_exists("xdg-open") {
+        return "xdg-open";
+    }
+    "unavailable"
+}
+
+pub fn detect_multiplexer() -> Option<&'static str> {
+    if env::var_os("TMUX").is_some_and(|v| !v.is_empty()) {
+        return Some("tmux");
+    }
+    if env::var_os("ZELLIJ").is_some_and(|v| !v.is_empty()) {
+        return Some("zellij");
+    }
+    if env::var_os("WEZTERM_PANE").is_some_and(|v| !v.is_empty()) {
+        return Some("wezterm");
+    }
+    if env::var_os("KITTY_WINDOW_ID").is_some_and(|v| !v.is_empty()) {
+        return Some("kitty");
+    }
+    None
 }

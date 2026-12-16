@@ -1,4 +1,7 @@
 use crate::demo::demo_guide;
+use crate::manage::{
+    exec_doctor, exec_uninstall, exec_update, DoctorArgs, UninstallArgs, UpdateArgs,
+};
 use crate::model::{Guide, Step, StepPatch, StepStatus};
 use crate::platform::{launch_tui, LaunchResult, PaneMode};
 use crate::store::Store;
@@ -50,14 +53,22 @@ pub enum Commands {
     Demo(DemoArgs),
     /// Delete a specific guide or clear all guides
     Clear(ClearArgs),
+    /// Update stepwise binary and Claude Code skill to the latest release
+    #[command(visible_aliases = ["upgrade", "self-update"])]
+    Update(UpdateArgs),
+    /// Uninstall stepwise binary, Claude Code skill, and state data
+    #[command(visible_alias = "self-uninstall")]
+    Uninstall(UninstallArgs),
+    /// Check installation health, skill status, clipboard, and multiplexer
+    Doctor(DoctorArgs),
 }
 
 #[derive(Debug, Args, Default)]
 pub struct UiArgs {
     #[arg(long)]
     pub id: Option<String>,
-    #[arg(long, value_enum, default_value_t = ThemeMode::Auto)]
-    pub theme: ThemeMode,
+    #[arg(long, value_enum)]
+    pub theme: Option<ThemeMode>,
 }
 
 #[derive(Debug, Args)]
@@ -369,6 +380,21 @@ pub fn run(cli: Cli) -> Result<i32, String> {
         }
         Commands::Clear(args) => {
             let out = exec_clear(&store, args.id.as_deref(), args.all)?;
+            println!("{out}");
+            Ok(0)
+        }
+        Commands::Update(args) => {
+            let out = exec_update(&args)?;
+            println!("{out}");
+            Ok(0)
+        }
+        Commands::Uninstall(args) => {
+            let out = exec_uninstall(&store, &args)?;
+            println!("{out}");
+            Ok(0)
+        }
+        Commands::Doctor(args) => {
+            let out = exec_doctor(&store, &args)?;
             println!("{out}");
             Ok(0)
         }

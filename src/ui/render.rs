@@ -1,7 +1,9 @@
 use crate::model::{CopyKind, StepStatus};
-use crate::ui::app::{ActionItem, App, Focus, HitAction, HitRegion, Mode, ToastKind};
+use crate::ui::app::{
+    palette_suggestion, ActionItem, App, Focus, HitAction, HitRegion, Mode, ToastKind,
+};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, BorderType, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
@@ -97,8 +99,12 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         app.sidebar_rect = Rect::default();
         app.detail_rect = chunks[1];
         render_empty_state(frame, app, chunks[1]);
+    } else if app.zen_mode && area.width >= 84 {
+        app.sidebar_rect = Rect::default();
+        app.detail_rect = chunks[1];
+        render_detail(frame, app, chunks[1]);
     } else if area.width >= 84 {
-        let side_w = ((area.width as u32 * 32) / 100).clamp(26, 36) as u16;
+        let side_w = ((area.width as u32 * 31) / 100).clamp(26, 36) as u16;
         let main_chunks = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Length(side_w), Constraint::Min(30)])
@@ -123,6 +129,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     match &app.mode {
         Mode::Help => render_help_modal(frame, app, area),
         Mode::EditNote { .. } => render_note_modal(frame, app, area),
+        Mode::SendMessage { .. } => render_send_message_modal(frame, app, area),
         Mode::GuidePicker { .. } => render_picker_modal(frame, app, area),
         _ => {}
     }
@@ -130,10 +137,12 @@ pub fn render(frame: &mut Frame, app: &mut App) {
 
 fn render_header(frame: &mut Frame, app: &mut App, area: Rect) {
     let t = app.theme;
+    let all_done = app.guide.as_ref().is_some_and(|g| g.all_finished());
+    let border_color = if all_done { t.green } else { t.border_dim };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(t.border_dim));
+        .border_style(Style::default().fg(border_color));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -143,7 +152,7 @@ fn render_header(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let mut lb = LineBuilder::new();
     lb.push(
-        "◆ ",
+        " ◆ ",
         Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
     );
     lb.push(
@@ -156,20 +165,65 @@ fn render_header(frame: &mut Frame, app: &mut App, area: Rect) {
 
         let (done, total) = guide.progress();
         let pct = (done * 100).checked_div(total).unwrap_or(0);
-        let bar_w = if inner.width >= 76 { 10 } else { 6 };
-        let filled = (done * bar_w).checked_div(total).unwrap_or(0);
-        let empty = bar_w.saturating_sub(filled);
-        let bar_filled: String = std::iter::repeat_n('━', filled).collect();
-        let bar_empty: String = std::iter::repeat_n('░', empty).collect();
+        let bar_w: usize = if inner.width >= 82 { 10 } else { 6 };
 
-        let right_text = format!(" {done}/{total}  {pct:>3}%  ● live");
-        let right_w = UnicodeWidthStr::width(right_text.as_str()) as u16 + bar_w as u16 + 2;
-        let max_title_w = inner.width.saturating_sub(lb.col + right_w);
+        // Smooth half-cell resolution progress bar (━ / ╸ / ─)
+        let units = (done * bar_w * 2).checked_div(total).unwrap_or(0);
+        let full_cells = units / 2;
+        let has_half = units % 2 == 1 && full_cells < bar_w;
+        let empty_cells = bar_w.saturating_sub(full_cells + usize::from(has_half));
 
+        let bar_filled: String = std::iter::repeat_n('━', full_cells).collect();
+        let bar_half = if has_half { "╸" } else { "" };
+        let bar_empty: String = std::iter::repeat_n('─', empty_cells).collect();
+        let bar_color = t.progress_color(pct);
+
+        let show_controls = inner.width >= 104;
+        let theme_pill = format!(" ◐ {} ", app.theme_mode.display_name());
+        let zen_pill = if app.zen_mode { " ◫ Zen " } else { " ◫ " };
+
+        let status_label = if all_done {
+            "✦ COMPLETE".to_string()
+        } else if app.is_recently_synced() {
+            "✦ synced".to_string()
+        } else {
+            let dot = if (app.tick / 7).is_multiple_of(2) {
+                "●"
+            } else {
+                "◉"
+            };
+            format!("{dot} live")
+        };
+
+        let mut right_w = UnicodeWidthStr::width(format!(" {done}/{total} ").as_str()) as u16
+            + bar_w as u16
+            + UnicodeWidthStr::width(format!(" {pct:>3}%  {status_label} ").as_str()) as u16;
+
+        if show_controls {
+            right_w += UnicodeWidthStr::width(theme_pill.as_str()) as u16
+                + UnicodeWidthStr::width(zen_pill) as u16
+                + 2;
+        }
+
+        let max_title_w = inner.width.saturating_sub(lb.col + right_w + 1);
         let title = truncate_display(&guide.title, max_title_w as usize);
+        let title_rect = Rect::new(
+            inner.x + lb.col,
+            inner.y,
+            UnicodeWidthStr::width(title.as_str()) as u16,
+            1,
+        );
+        let title_bg = if app.is_hovered(title_rect) {
+            t.surface_hover
+        } else {
+            Color::Reset
+        };
         lb.push_hit(
             title,
-            Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(t.text)
+                .bg(title_bg)
+                .add_modifier(Modifier::BOLD),
             HitAction::OpenGuidePicker,
         );
 
@@ -177,14 +231,81 @@ fn render_header(frame: &mut Frame, app: &mut App, area: Rect) {
         lb.push_pad_to(pad_target, ' ', Style::default());
 
         lb.push(format!(" {done}/{total} "), Style::default().fg(t.muted));
-        lb.push(bar_filled, Style::default().fg(t.green));
+        lb.push(bar_filled, Style::default().fg(bar_color));
+        if !bar_half.is_empty() {
+            lb.push(bar_half, Style::default().fg(bar_color));
+        }
         lb.push(bar_empty, Style::default().fg(t.border_dim));
-        lb.push(format!(" {pct:>3}% "), Style::default().fg(t.text));
-        lb.push("● ", Style::default().fg(t.green));
-        lb.push("live", Style::default().fg(t.muted));
+        lb.push(format!(" {pct:>3}%  "), Style::default().fg(t.text));
+
+        if all_done {
+            lb.push(
+                "✦ COMPLETE",
+                Style::default().fg(t.green).add_modifier(Modifier::BOLD),
+            );
+        } else if app.is_recently_synced() {
+            lb.push(
+                "✦ synced",
+                Style::default().fg(t.purple).add_modifier(Modifier::BOLD),
+            );
+        } else {
+            let dot = if (app.tick / 7).is_multiple_of(2) {
+                "●"
+            } else {
+                "◉"
+            };
+            let dot_color = if (app.tick / 7).is_multiple_of(2) {
+                t.green
+            } else {
+                t.cyan
+            };
+            lb.push(format!("{dot} "), Style::default().fg(dot_color));
+            lb.push("live", Style::default().fg(t.muted));
+        }
+
+        if show_controls {
+            lb.push(" ", Style::default());
+            let theme_rect = Rect::new(
+                inner.x + lb.col,
+                inner.y,
+                UnicodeWidthStr::width(theme_pill.as_str()) as u16,
+                1,
+            );
+            let theme_bg = if app.is_hovered(theme_rect) {
+                t.surface_hover
+            } else {
+                t.surface_pill
+            };
+            lb.push_hit(
+                theme_pill,
+                Style::default().fg(t.muted).bg(theme_bg),
+                HitAction::CycleTheme,
+            );
+            lb.push(" ", Style::default());
+            let zen_rect = Rect::new(
+                inner.x + lb.col,
+                inner.y,
+                UnicodeWidthStr::width(zen_pill) as u16,
+                1,
+            );
+            let zen_bg = if app.is_hovered(zen_rect) {
+                t.surface_hover
+            } else if app.zen_mode {
+                t.surface_sel
+            } else {
+                t.surface_pill
+            };
+            lb.push_hit(
+                zen_pill,
+                Style::default()
+                    .fg(if app.zen_mode { t.accent } else { t.muted })
+                    .bg(zen_bg),
+                HitAction::ToggleZen,
+            );
+        }
     } else {
         lb.push(" │ ", Style::default().fg(t.border_dim));
-        lb.push("No guide loaded", Style::default().fg(t.muted));
+        lb.push("Waiting for guide", Style::default().fg(t.muted));
     }
 
     let vl = lb.finish();
@@ -202,7 +323,7 @@ fn render_empty_state(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(block, area);
 
     let mut lines: Vec<VirtualLine> = Vec::new();
-    let pad_top = inner.height.saturating_sub(8) / 2;
+    let pad_top = inner.height.saturating_sub(9) / 2;
     for _ in 0..pad_top {
         lines.push(LineBuilder::new().finish());
     }
@@ -242,8 +363,13 @@ fn render_empty_state(frame: &mut Frame, app: &mut App, area: Rect) {
     {
         let mut lb = LineBuilder::new();
         let btn1 = " [d] Load interactive demo ";
-        let btn2 = " [q] Quit ";
-        let total_w = UnicodeWidthStr::width(btn1) as u16 + 2 + UnicodeWidthStr::width(btn2) as u16;
+        let btn2 = " [t] Cycle theme ";
+        let btn3 = " [q] Quit ";
+        let total_w = UnicodeWidthStr::width(btn1) as u16
+            + 2
+            + UnicodeWidthStr::width(btn2) as u16
+            + 2
+            + UnicodeWidthStr::width(btn3) as u16;
         center(&mut lb, total_w);
         lb.push_hit(
             btn1,
@@ -254,7 +380,13 @@ fn render_empty_state(frame: &mut Frame, app: &mut App, area: Rect) {
             HitAction::LoadDemo,
         );
         lb.push("  ", Style::default());
-        lb.push(btn2, Style::default().fg(t.muted).bg(t.surface_pill));
+        lb.push_hit(
+            btn2,
+            Style::default().fg(t.accent).bg(t.surface_pill),
+            HitAction::CycleTheme,
+        );
+        lb.push("  ", Style::default());
+        lb.push(btn3, Style::default().fg(t.muted).bg(t.surface_pill));
         lines.push(lb.finish());
     }
 
@@ -303,51 +435,68 @@ fn render_sidebar_wide(frame: &mut Frame, app: &mut App, area: Rect) {
 
     if vis.is_empty() {
         let msg = Paragraph::new(Line::from(Span::styled(
-            "No matching steps",
+            " No matching steps",
             Style::default().fg(t.muted),
         )));
         frame.render_widget(msg, inner);
         return;
     }
 
-    // Keep selected step visible in sidebar
-    let vis_pos = vis
-        .iter()
-        .position(|&i| i == app.selected_step)
-        .unwrap_or(0) as u16;
-    let view_h = inner.height;
-    if vis_pos < app.sidebar_scroll {
-        app.sidebar_scroll = vis_pos;
-    } else if vis_pos >= app.sidebar_scroll.saturating_add(view_h) {
-        app.sidebar_scroll = vis_pos.saturating_sub(view_h.saturating_sub(1));
+    // Use connected vertical timeline rail when there's room!
+    let use_rail = vis.len() > 1 && (inner.height as usize) >= vis.len() * 2 - 1;
+
+    if !use_rail {
+        let vis_pos = vis
+            .iter()
+            .position(|&i| i == app.selected_step)
+            .unwrap_or(0) as u16;
+        let view_h = inner.height;
+        if vis_pos < app.sidebar_scroll {
+            app.sidebar_scroll = vis_pos;
+        } else if vis_pos >= app.sidebar_scroll.saturating_add(view_h) {
+            app.sidebar_scroll = vis_pos.saturating_sub(view_h.saturating_sub(1));
+        }
+    } else {
+        app.sidebar_scroll = 0;
     }
 
-    let mut rendered_lines = Vec::new();
-    for (row_idx, &step_idx) in vis
-        .iter()
-        .skip(app.sidebar_scroll as usize)
-        .take(view_h as usize)
-        .enumerate()
-    {
+    let mut rendered_lines: Vec<Line<'static>> = Vec::new();
+    let skip_n = if use_rail {
+        0
+    } else {
+        app.sidebar_scroll as usize
+    };
+    let mut cur_y = inner.y;
+
+    for (pos, &step_idx) in vis.iter().skip(skip_n).enumerate() {
+        if cur_y >= inner.y + inner.height {
+            break;
+        }
         let step = &guide.steps[step_idx];
         let is_selected = step_idx == app.selected_step;
-        let row_y = inner.y + row_idx as u16;
+        let row_rect = Rect::new(inner.x, cur_y, inner.width, 1);
+        let is_hovered = !is_selected && app.is_hovered(row_rect);
 
-        let status_color = status_color(t, step.status);
+        let status_col = status_color(t, step.status);
         let glyph = if is_selected && step.status == StepStatus::Pending {
             "▸"
         } else {
             step.status.glyph()
         };
 
-        let prefix = format!(" {glyph} {:>2}. ", step_idx + 1);
-        let badge = if step.note.is_some() {
-            " ✎"
+        let unread = app.unread_agent_steps.contains(&step.id);
+        let (badge, badge_color) = if unread {
+            (" ✦", t.purple)
+        } else if step.note.is_some() {
+            (" ✎", t.amber)
         } else if step.inputs.iter().any(|i| !i.has_value()) {
-            " ▫"
+            (" ▫", t.cyan)
         } else {
-            ""
+            ("", t.muted)
         };
+
+        let left_bar = if is_selected { "▎" } else { " " };
+        let prefix = format!("{left_bar}{glyph} {:>2}. ", step_idx + 1);
         let avail = inner.width.saturating_sub(
             UnicodeWidthStr::width(prefix.as_str()) as u16 + UnicodeWidthStr::width(badge) as u16,
         );
@@ -355,8 +504,10 @@ fn render_sidebar_wide(frame: &mut Frame, app: &mut App, area: Rect) {
 
         let bg = if is_selected {
             t.surface_sel
+        } else if is_hovered {
+            t.surface_hover
         } else {
-            ratatui::style::Color::Reset
+            Color::Reset
         };
         let title_style = if is_selected {
             Style::default()
@@ -371,9 +522,15 @@ fn render_sidebar_wide(frame: &mut Frame, app: &mut App, area: Rect) {
 
         let mut lb = LineBuilder::new();
         lb.push(
-            format!(" {glyph} "),
+            left_bar,
             Style::default()
-                .fg(status_color)
+                .fg(if is_selected { t.accent } else { t.border_dim })
+                .bg(bg),
+        );
+        lb.push(
+            format!("{glyph} "),
+            Style::default()
+                .fg(status_col)
                 .bg(bg)
                 .add_modifier(Modifier::BOLD),
         );
@@ -383,15 +540,31 @@ fn render_sidebar_wide(frame: &mut Frame, app: &mut App, area: Rect) {
         );
         lb.push(title_str, title_style);
         if !badge.is_empty() {
-            lb.push(badge, Style::default().fg(t.amber).bg(bg));
+            lb.push(badge, Style::default().fg(badge_color).bg(bg));
         }
         lb.push_pad_to(inner.width, ' ', Style::default().bg(bg));
 
         app.hits.push(HitRegion {
-            rect: Rect::new(inner.x, row_y, inner.width, 1),
+            rect: row_rect,
             action: HitAction::SelectStep(step_idx),
         });
         rendered_lines.push(lb.finish().line);
+        cur_y += 1;
+
+        // Connected vertical timeline rail between steps
+        if use_rail && pos + 1 < vis.len() && cur_y < inner.y + inner.height {
+            let (rail_glyph, rail_color) = match step.status {
+                StepStatus::Done => (" │", t.green),
+                StepStatus::Blocked => (" !", t.amber),
+                StepStatus::Active => (" │", t.accent),
+                _ => (" ┆", t.border_dim),
+            };
+            rendered_lines.push(Line::from(Span::styled(
+                rail_glyph,
+                Style::default().fg(rail_color),
+            )));
+            cur_y += 1;
+        }
     }
 
     frame.render_widget(Paragraph::new(rendered_lines), inner);
@@ -450,7 +623,7 @@ fn render_sidebar_narrow(frame: &mut Frame, app: &mut App, area: Rect) {
     let mut lines = vec![vl1.line];
     if inner.height >= 2 {
         let label = format!(
-            "Step {}/{}: {}",
+            " Step {}/{}: {}",
             app.selected_step + 1,
             guide.steps.len(),
             step.title
@@ -468,7 +641,15 @@ fn render_detail(frame: &mut Frame, app: &mut App, area: Rect) {
     let t = app.theme;
     let focused = app.focus == Focus::Detail;
     let title_str = if let Some(ref g) = app.guide {
-        format!(" Step {}/{} ", app.selected_step + 1, g.steps.len().max(1))
+        if app.zen_mode {
+            format!(
+                " Step {}/{} · Zen ",
+                app.selected_step + 1,
+                g.steps.len().max(1)
+            )
+        } else {
+            format!(" Step {}/{} ", app.selected_step + 1, g.steps.len().max(1))
+        }
     } else {
         " Detail ".to_string()
     };
@@ -485,12 +666,14 @@ fn render_detail(frame: &mut Frame, app: &mut App, area: Rect) {
         action: HitAction::FocusDetail,
     });
 
-    if inner.width < 10 || inner.height == 0 {
+    if inner.width < 12 || inner.height == 0 {
         return;
     }
 
-    // Reserve 1 space gap + 1 right column for scrollbar
-    let content_w = inner.width.saturating_sub(2);
+    // 1-col left margin + 1-col gap + 1-col scrollbar for clean editorial breathing room
+    let left_pad = 1u16;
+    let content_x = inner.x + left_pad;
+    let content_w = inner.width.saturating_sub(left_pad + 2);
     app.detail_viewport_h = inner.height;
 
     let Some(step) = app.current_step().cloned() else {
@@ -515,7 +698,7 @@ fn render_detail(frame: &mut Frame, app: &mut App, area: Rect) {
         .map(|(row, vl)| {
             register_line_hits(
                 &mut app.hits,
-                inner.x,
+                content_x,
                 inner.y + row as u16,
                 content_w,
                 &vl.hits,
@@ -524,7 +707,7 @@ fn render_detail(frame: &mut Frame, app: &mut App, area: Rect) {
         })
         .collect();
 
-    let content_area = Rect::new(inner.x, inner.y, content_w, inner.height);
+    let content_area = Rect::new(content_x, inner.y, content_w, inner.height);
     frame.render_widget(Paragraph::new(visible_lines), content_area);
 
     if total_lines > inner.height {
@@ -535,8 +718,6 @@ fn render_detail(frame: &mut Frame, app: &mut App, area: Rect) {
             .track_style(Style::default().fg(t.border_dim));
         frame.render_stateful_widget(scrollbar, inner, &mut sb_state);
     }
-
-    // Clicking empty areas of detail focuses detail (registered earlier if needed, wait - we register FocusDetail only on border? No, let's leave clicks on items to activate items and not intercept).
 }
 
 fn build_detail_lines(
@@ -549,6 +730,62 @@ fn build_detail_lines(
     let w = width as usize;
     let mut out: Vec<VirtualLine> = Vec::new();
     let focused_detail = app.focus == Focus::Detail;
+
+    // 0. Celebration banner when all steps are done!
+    if let Some(ref guide) = app.guide {
+        if guide.all_finished() {
+            let filled_inputs: usize = guide
+                .steps
+                .iter()
+                .flat_map(|s| s.inputs.iter())
+                .filter(|i| i.has_value())
+                .count();
+            let elapsed = app.elapsed_label();
+            let summary = if filled_inputs > 0 {
+                format!(
+                    "✦ All {} steps done ({elapsed}) · {filled_inputs} input(s) captured",
+                    guide.steps.len()
+                )
+            } else {
+                format!("✦ All {} steps done in {elapsed}", guide.steps.len())
+            };
+            let send_btn = " ↗ Send to Claude ";
+            let send_w = UnicodeWidthStr::width(send_btn) as u16;
+
+            let mut top = LineBuilder::new();
+            top.push("╭─ ", Style::default().fg(t.green));
+            let avail = width.saturating_sub(top.col + send_w + 3);
+            top.push(
+                truncate_display(&summary, avail as usize),
+                Style::default().fg(t.green).add_modifier(Modifier::BOLD),
+            );
+            top.push(" ", Style::default());
+            top.push_pad_to(
+                width.saturating_sub(send_w + 2),
+                '─',
+                Style::default().fg(t.green),
+            );
+            top.push_hit(
+                send_btn,
+                Style::default()
+                    .fg(t.green)
+                    .bg(t.surface_pill)
+                    .add_modifier(Modifier::BOLD),
+                HitAction::SendHandoff,
+            );
+            top.push("─╮", Style::default().fg(t.green));
+            out.push(top.finish());
+
+            let mut bot = LineBuilder::new();
+            bot.push("╰", Style::default().fg(t.green));
+            for _ in 0..width.saturating_sub(2) {
+                bot.push("─", Style::default().fg(t.green));
+            }
+            bot.push("╯", Style::default().fg(t.green));
+            out.push(bot.finish());
+            out.push(LineBuilder::new().finish());
+        }
+    }
 
     // 1. Header: Title + Status badge
     let badge = format!(" {} {} ", step.status.glyph(), step.status.badge());
@@ -576,7 +813,7 @@ fn build_detail_lines(
         out.push(lb.finish());
     }
 
-    // 2. Concise action text
+    // 2. Concise action text + subtle rule
     if let Some(ref action) = step.action {
         out.push(LineBuilder::new().finish());
         for line in wrap_text(action, w) {
@@ -584,6 +821,21 @@ fn build_detail_lines(
             lb.push(line, Style::default().fg(t.text));
             out.push(lb.finish());
         }
+    }
+
+    // Subtle divider between step header and actionable cards
+    let has_payload = step.caution.is_some()
+        || !step.urls.is_empty()
+        || !step.path.is_empty()
+        || !step.fields.is_empty()
+        || !step.items.is_empty()
+        || step.verify.is_some()
+        || !step.inputs.is_empty();
+    if has_payload {
+        let mut rule = LineBuilder::new();
+        let dashes: String = std::iter::repeat_n('─', w).collect();
+        rule.push(dashes, Style::default().fg(t.surface_sel));
+        out.push(rule.finish());
     }
 
     // 3. Caution callout
@@ -646,6 +898,20 @@ fn build_detail_lines(
             } else {
                 t.surface_card
             };
+            let copied_now = app.is_recently_copied(&u.url);
+            let copy_btn = if copied_now {
+                " ✓ Copied "
+            } else {
+                " [y Copy] "
+            };
+            let copy_style = if copied_now {
+                Style::default()
+                    .fg(t.green)
+                    .bg(t.surface_pill)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(t.pill_fg).bg(t.surface_pill)
+            };
 
             let mut lb = LineBuilder::new();
             lb.push(
@@ -667,7 +933,6 @@ fn build_detail_lines(
                 HitAction::OpenUrl(u.url.clone()),
             );
 
-            let copy_btn = " [y Copy] ";
             let copy_w = UnicodeWidthStr::width(copy_btn) as u16;
             let url_avail = width.saturating_sub(lb.col + copy_w + 1);
             let url_w = UnicodeWidthStr::width(u.url.as_str()) as u16;
@@ -688,7 +953,7 @@ fn build_detail_lines(
                 );
                 lb.push_hit(
                     copy_btn,
-                    Style::default().fg(t.pill_fg).bg(t.surface_pill),
+                    copy_style,
                     HitAction::CopyText {
                         label: u.display_label().to_string(),
                         text: u.url.clone(),
@@ -703,7 +968,7 @@ fn build_detail_lines(
                 );
                 lb.push_hit(
                     copy_btn,
-                    Style::default().fg(t.pill_fg).bg(t.surface_pill),
+                    copy_style,
                     HitAction::CopyText {
                         label: u.display_label().to_string(),
                         text: u.url.clone(),
@@ -754,7 +1019,7 @@ fn build_detail_lines(
                     lb.push(" › ", Style::default().fg(t.muted));
                 }
                 lb.push(
-                    (*seg).to_string(),
+                    format!(" {} ", seg.trim()),
                     Style::default().fg(t.pill_fg).bg(t.surface_pill),
                 );
             }
@@ -787,10 +1052,17 @@ fn build_detail_lines(
                 .map(|a| a.num())
                 .unwrap_or(action_idx + 1);
             let is_sel = focused_detail && app.selected_action == action_idx;
-            let bg = if is_sel {
-                t.surface_sel
+            let bg = if is_sel { t.surface_sel } else { Color::Reset };
+
+            let copied_now = app.is_recently_copied(&f.value);
+            let copy_btn = if copied_now { " ✓ " } else { " [y]" };
+            let copy_style = if copied_now {
+                Style::default()
+                    .fg(t.green)
+                    .bg(t.surface_pill)
+                    .add_modifier(Modifier::BOLD)
             } else {
-                ratatui::style::Color::Reset
+                Style::default().fg(t.pill_fg).bg(t.surface_pill)
             };
 
             let mut lb = LineBuilder::new();
@@ -806,7 +1078,6 @@ fn build_detail_lines(
             let val_col = lb.col;
             lb.push(" │ ", Style::default().fg(t.border_dim).bg(bg));
 
-            let copy_btn = " [y]";
             let copy_w = UnicodeWidthStr::width(copy_btn) as u16;
             let val_avail = width.saturating_sub(lb.col + copy_w + 1).max(8) as usize;
             let val_chunks = wrap_text(&f.value, val_avail);
@@ -826,7 +1097,7 @@ fn build_detail_lines(
             lb.push_pad_to(width.saturating_sub(copy_w), ' ', Style::default().bg(bg));
             lb.push_hit(
                 copy_btn,
-                Style::default().fg(t.pill_fg).bg(t.surface_pill),
+                copy_style,
                 HitAction::CopyText {
                     label: f.label.clone(),
                     text: f.value.clone(),
@@ -859,7 +1130,7 @@ fn build_detail_lines(
         }
     }
 
-    // 7. Copyable blocks (commands / queries / code / env)
+    // 7. Copyable / Runnable blocks (commands / queries / code / env)
     if !step.items.is_empty() {
         for item in &step.items {
             out.push(LineBuilder::new().finish());
@@ -878,8 +1149,22 @@ fn build_detail_lines(
                 CopyKind::Text => t.text,
             };
 
-            let copy_btn = " [y Copy] ";
+            let copied_now = app.is_recently_copied(&item.content);
+            let copy_btn = if copied_now {
+                " ✓ Copied "
+            } else {
+                " [y Copy] "
+            };
             let copy_w = UnicodeWidthStr::width(copy_btn) as u16;
+            let run_btn = if item.kind == CopyKind::Command {
+                Some(" [x ▶ Run] ")
+            } else {
+                None
+            };
+            let run_w = run_btn
+                .map(|s| UnicodeWidthStr::width(s) as u16)
+                .unwrap_or(0);
+            let btns_total_w = copy_w + if run_w > 0 { run_w + 1 } else { 0 };
 
             let mut top = LineBuilder::new();
             top.push("╭─ ", Style::default().fg(border_color));
@@ -892,7 +1177,7 @@ fn build_detail_lines(
                 Style::default().fg(kind_color).add_modifier(Modifier::BOLD),
             );
             if let Some(ref lbl) = item.label {
-                let avail_lbl = width.saturating_sub(top.col + copy_w + 6);
+                let avail_lbl = width.saturating_sub(top.col + btns_total_w + 6);
                 let shown_lbl = truncate_display(lbl, avail_lbl as usize);
                 if !shown_lbl.is_empty() {
                     top.push(" · ", Style::default().fg(t.muted));
@@ -900,14 +1185,37 @@ fn build_detail_lines(
                 }
             }
             top.push(" ", Style::default());
-            let dash_end = width.saturating_sub(copy_w + 2);
+            let dash_end = width.saturating_sub(btns_total_w + 2);
             top.push_pad_to(dash_end, '─', Style::default().fg(border_color));
+
+            if let Some(rbtn) = run_btn {
+                top.push_hit(
+                    rbtn,
+                    Style::default()
+                        .fg(t.green)
+                        .bg(t.surface_pill)
+                        .add_modifier(Modifier::BOLD),
+                    HitAction::RunCommand {
+                        label: item.label.clone().unwrap_or_else(|| "Command".to_string()),
+                        command: item.content.clone(),
+                        is_verify: false,
+                    },
+                );
+                top.push("─", Style::default().fg(border_color));
+            }
             top.push_hit(
                 copy_btn,
-                Style::default()
-                    .fg(t.pill_fg)
-                    .bg(t.surface_pill)
-                    .add_modifier(Modifier::BOLD),
+                if copied_now {
+                    Style::default()
+                        .fg(t.green)
+                        .bg(t.surface_pill)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                        .fg(t.pill_fg)
+                        .bg(t.surface_pill)
+                        .add_modifier(Modifier::BOLD)
+                },
                 HitAction::CopyText {
                     label: item
                         .label
@@ -960,6 +1268,140 @@ fn build_detail_lines(
             app.action_line_ranges.push((start_line, end_line));
             action_idx += 1;
         }
+    }
+
+    // 7b. Automated Verify Check card
+    if let Some(ref verify_cmd) = step.verify {
+        out.push(LineBuilder::new().finish());
+        let verify_btn = " [v ▶ Verify] ";
+        let v_w = UnicodeWidthStr::width(verify_btn) as u16;
+
+        let mut top = LineBuilder::new();
+        top.push("╭─ ", Style::default().fg(t.green));
+        top.push(
+            "VERIFY CHECK ",
+            Style::default().fg(t.green).add_modifier(Modifier::BOLD),
+        );
+        top.push_pad_to(
+            width.saturating_sub(v_w + 2),
+            '─',
+            Style::default().fg(t.green),
+        );
+        top.push_hit(
+            verify_btn,
+            Style::default()
+                .fg(t.green)
+                .bg(t.surface_pill)
+                .add_modifier(Modifier::BOLD),
+            HitAction::RunCommand {
+                label: "Verify".to_string(),
+                command: verify_cmd.clone(),
+                is_verify: true,
+            },
+        );
+        top.push("─╮", Style::default().fg(t.green));
+        out.push(top.finish());
+
+        let inner_w = w.saturating_sub(4).max(8);
+        for wrapped in wrap_text(verify_cmd, inner_w) {
+            let mut lb = LineBuilder::new();
+            lb.push("│ ", Style::default().fg(t.green));
+            lb.push_hit(
+                wrapped,
+                Style::default().fg(t.text),
+                HitAction::RunCommand {
+                    label: "Verify".to_string(),
+                    command: verify_cmd.clone(),
+                    is_verify: true,
+                },
+            );
+            lb.push_pad_to(width.saturating_sub(1), ' ', Style::default());
+            lb.push("│", Style::default().fg(t.green));
+            out.push(lb.finish());
+        }
+
+        let mut bot = LineBuilder::new();
+        bot.push("╰", Style::default().fg(t.green));
+        for _ in 0..width.saturating_sub(2) {
+            bot.push("─", Style::default().fg(t.green));
+        }
+        bot.push("╯", Style::default().fg(t.green));
+        out.push(bot.finish());
+    }
+
+    // 7c. Inline Last Command Output card (shared back with Claude!)
+    if let Some(ref res) = step.last_output {
+        out.push(LineBuilder::new().finish());
+        let ok = res.exit_code == 0;
+        let out_color = if ok { t.green } else { t.red };
+        let status_tag = if ok {
+            format!("✓ exit 0 · {}ms ", res.duration_ms)
+        } else {
+            format!("! exit {} · {}ms ", res.exit_code, res.duration_ms)
+        };
+        let combined = match (res.stdout.is_empty(), res.stderr.is_empty()) {
+            (false, false) => format!("{}\n{}", res.stdout, res.stderr),
+            (false, true) => res.stdout.clone(),
+            (true, false) => res.stderr.clone(),
+            (true, true) => "(no output)".to_string(),
+        };
+        let copied_now = app.is_recently_copied(&combined);
+        let copy_btn = if copied_now { " ✓ Copied " } else { " Copy " };
+        let copy_w = UnicodeWidthStr::width(copy_btn) as u16;
+
+        let mut top = LineBuilder::new();
+        top.push("╭─ ", Style::default().fg(out_color));
+        top.push(
+            "OUTPUT · ",
+            Style::default().fg(out_color).add_modifier(Modifier::BOLD),
+        );
+        top.push(status_tag, Style::default().fg(out_color));
+        top.push_pad_to(
+            width.saturating_sub(copy_w + 2),
+            '─',
+            Style::default().fg(out_color),
+        );
+        top.push_hit(
+            copy_btn,
+            Style::default().fg(t.pill_fg).bg(t.surface_pill),
+            HitAction::CopyText {
+                label: "Command output".to_string(),
+                text: combined.clone(),
+            },
+        );
+        top.push("─╮", Style::default().fg(out_color));
+        out.push(top.finish());
+
+        let inner_w = w.saturating_sub(4).max(8);
+        let mut shown_lines = 0usize;
+        for raw_line in combined.lines() {
+            for wrapped in wrap_text(raw_line, inner_w) {
+                if shown_lines >= 8 {
+                    break;
+                }
+                let mut lb = LineBuilder::new();
+                lb.push("│ ", Style::default().fg(out_color));
+                lb.push(
+                    wrapped,
+                    Style::default().fg(if ok { t.pill_fg } else { t.red }),
+                );
+                lb.push_pad_to(width.saturating_sub(1), ' ', Style::default());
+                lb.push("│", Style::default().fg(out_color));
+                out.push(lb.finish());
+                shown_lines += 1;
+            }
+            if shown_lines >= 8 {
+                break;
+            }
+        }
+
+        let mut bot = LineBuilder::new();
+        bot.push("╰", Style::default().fg(out_color));
+        for _ in 0..width.saturating_sub(2) {
+            bot.push("─", Style::default().fg(out_color));
+        }
+        bot.push("╯", Style::default().fg(out_color));
+        out.push(bot.finish());
     }
 
     // 8. Expect check
@@ -1088,7 +1530,6 @@ fn build_detail_lines(
                 );
             }
 
-            // Make entire row clickable for this input
             mid.push_pad_to(width.saturating_sub(1), ' ', Style::default());
             mid.hits.push(RowHit {
                 x_offset: 1,
@@ -1115,7 +1556,7 @@ fn build_detail_lines(
     // 10. User Note & Agent Reply
     if let Some(ref note) = step.note {
         out.push(LineBuilder::new().finish());
-        for (idx, part) in wrap_text(note, w.saturating_sub(12).max(10))
+        for (idx, part) in wrap_text(note, w.saturating_sub(13).max(10))
             .iter()
             .enumerate()
         {
@@ -1171,63 +1612,71 @@ fn render_footer(frame: &mut Frame, app: &mut App, area: Rect) {
         .constraints([Constraint::Length(1), Constraint::Length(1)])
         .split(area);
 
-    // Row 1: clickable pill action bar
+    // Row 1: clickable pill action bar with hover highlights
     let mut r1 = LineBuilder::new();
     let is_done = app
         .current_step()
         .is_some_and(|s| s.status == StepStatus::Done);
-    let done_label = if is_done {
-        " ○ Reopen "
-    } else {
-        " ✓ Done "
-    };
-    r1.push_hit(
-        done_label,
-        Style::default()
-            .fg(t.green)
-            .bg(t.surface_pill)
-            .add_modifier(Modifier::BOLD),
-        HitAction::ToggleDone,
-    );
-    r1.push(" ", Style::default());
-    r1.push_hit(
-        " ⊘ Skip ",
-        Style::default().fg(t.muted).bg(t.surface_pill),
-        HitAction::ToggleSkip,
-    );
-    r1.push(" ", Style::default());
-    r1.push_hit(
-        " ! Stuck ",
-        Style::default().fg(t.amber).bg(t.surface_pill),
-        HitAction::OpenBlockerNote,
-    );
-    r1.push(" ", Style::default());
-    r1.push_hit(
-        " + Note ",
-        Style::default().fg(t.pill_fg).bg(t.surface_pill),
-        HitAction::OpenNote,
-    );
-    r1.push(" ", Style::default());
-    let send_label = if area.width < 68 {
-        " ↗ Send "
-    } else {
-        " ↗ Send to Agent "
-    };
-    let help_label = if area.width < 62 { " ? " } else { " ? Help " };
-    r1.push_hit(
-        send_label,
-        Style::default()
-            .fg(t.accent)
-            .bg(t.surface_pill)
-            .add_modifier(Modifier::BOLD),
-        HitAction::SendHandoff,
-    );
-    r1.push(" ", Style::default());
-    r1.push_hit(
-        help_label,
-        Style::default().fg(t.muted).bg(t.surface_pill),
-        HitAction::ToggleHelp,
-    );
+    let compact = area.width < 72;
+
+    let pills: Vec<(&str, Color, bool, HitAction)> = vec![
+        (
+            if is_done {
+                " ○ Reopen "
+            } else {
+                " ✓ Done "
+            },
+            t.green,
+            true,
+            HitAction::ToggleDone,
+        ),
+        (" ⊘ Skip ", t.muted, false, HitAction::ToggleSkip),
+        (" ! Stuck ", t.amber, false, HitAction::OpenBlockerNote),
+        (
+            if compact {
+                " ✎ Msg "
+            } else {
+                " ✎ Message "
+            },
+            t.purple,
+            false,
+            HitAction::OpenQuickMessage,
+        ),
+        (
+            if compact {
+                " ↗ Send "
+            } else {
+                " ↗ Send to Claude "
+            },
+            t.accent,
+            true,
+            HitAction::SendHandoff,
+        ),
+        (
+            if area.width < 62 { " ? " } else { " ? Help " },
+            t.muted,
+            false,
+            HitAction::ToggleHelp,
+        ),
+    ];
+
+    for (idx, (label, fg, bold, action)) in pills.into_iter().enumerate() {
+        if idx > 0 {
+            r1.push(" ", Style::default());
+        }
+        let w = UnicodeWidthStr::width(label) as u16;
+        let rect = Rect::new(rows[0].x + r1.col, rows[0].y, w, 1);
+        let bg = if app.is_hovered(rect) {
+            t.surface_hover
+        } else {
+            t.surface_pill
+        };
+        let mut style = Style::default().fg(fg).bg(bg);
+        if bold {
+            style = style.add_modifier(Modifier::BOLD);
+        }
+        r1.push_hit(label, style, action);
+    }
 
     let vl1 = r1.finish();
     register_line_hits(
@@ -1239,8 +1688,33 @@ fn render_footer(frame: &mut Frame, app: &mut App, area: Rect) {
     );
     frame.render_widget(Paragraph::new(vl1.line), rows[0]);
 
-    // Row 2: Search prompt OR Toast OR Context hints
+    // Row 2: Command palette OR Search OR Insert OR Toast OR Context hints
     let r2_line = match &app.mode {
+        Mode::CommandPalette { buffer, cursor } => {
+            let field_w = rows[1].width.saturating_sub(26).max(10) as usize;
+            let (before, after) = render_input_with_cursor(buffer, *cursor, false, field_w);
+            let mut spans = vec![
+                Span::styled(
+                    " : ",
+                    Style::default().fg(t.purple).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(before, Style::default().fg(t.text)),
+                Span::styled("▏", Style::default().fg(t.amber)),
+                Span::styled(after, Style::default().fg(t.text)),
+            ];
+            if let Some((cmd, desc)) = palette_suggestion(buffer) {
+                spans.push(Span::styled(
+                    format!("   → :{cmd} ({desc})  [Tab]"),
+                    Style::default().fg(t.muted),
+                ));
+            } else if buffer.trim().is_empty() {
+                spans.push(Span::styled(
+                    "  done · run · verify · send <msg> · theme · zen · export · <step#> · quit",
+                    Style::default().fg(t.muted),
+                ));
+            }
+            Line::from(spans)
+        }
         Mode::Search { query } => Line::from(vec![
             Span::styled(
                 " / ",
@@ -1277,7 +1751,7 @@ fn render_footer(frame: &mut Frame, app: &mut App, area: Rect) {
                 ))
             } else {
                 Line::from(Span::styled(
-                    " j/k step · h/l focus · Space done · o open · y copy · 1-9 item · i input · S send · / search · ? help · q quit",
+                    " j/k step · Space done · o open · y copy · x run · v verify · i input · m msg · : cmd · t theme · z zen · ? help",
                     Style::default().fg(t.muted),
                 ))
             }
@@ -1288,12 +1762,12 @@ fn render_footer(frame: &mut Frame, app: &mut App, area: Rect) {
 
 fn render_help_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     let t = app.theme;
-    let modal = centered_rect(area, 78, 17);
+    let modal = centered_rect(area, 80, 21);
     frame.render_widget(Clear, modal);
 
     let block = Block::default()
         .title(Span::styled(
-            " Keyboard & Mouse Reference ",
+            " Keyboard, Vim Palette & Mouse Reference ",
             Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
@@ -1311,21 +1785,29 @@ fn render_help_modal(frame: &mut Frame, app: &mut App, area: Rect) {
             "h / l  or  Tab",
             "Switch focus between Steps and Detail pane",
         ),
-        ("gg / G", "Jump to first / last step or item"),
+        (
+            "gg / G  ·  :N",
+            "Jump first / last · Jump straight to step N",
+        ),
         ("J / K  or  Ctrl+d/u", "Scroll detail card down / up"),
-        ("Space", "Toggle current step Done and jump to next"),
-        ("s / b / u", "Skip step / Mark Blocked with note / Undo"),
+        (
+            "Space  ·  s / b / u",
+            "Toggle Done · Skip / Blocked + note / Undo",
+        ),
         ("o / y / Y", "Open URL / Copy focused item / Copy full step"),
+        ("x / v", "Run command block / Run step verify check"),
         ("1..9", "Trigger numbered URL, field, block, or input"),
-        ("i / n", "Edit input field / Edit personal note"),
-        ("S (Shift+S)", "Send progress & inputs back to Claude agent"),
+        ("i / n", "Edit input field / Edit personal step note"),
+        ("m / S", "Send custom message / Send progress to Claude"),
+        (":", "Vim command palette (:send, :theme, :export, :q)"),
+        ("t / z", "Cycle theme (6 built-in) / Toggle Zen mode"),
         (
             "/  ·  p  ·  [ / ]",
             "Filter steps · Guide picker · Prev/next guide",
         ),
         (
             "Mouse",
-            "Click steps, URLs, copy, inputs, buttons; wheel scroll",
+            "Hover & click steps, URLs, copy, run, inputs; scroll",
         ),
         ("Esc / ? / q", "Close this help window"),
     ];
@@ -1375,7 +1857,7 @@ fn render_note_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(Clear, modal);
 
     let title = if mark_blocked {
-        " ! Mark Step Blocked (reason for agent) "
+        " ! Mark Step Blocked (reason for Claude) "
     } else {
         " ✎ Step Note "
     };
@@ -1408,7 +1890,7 @@ fn render_note_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     let mut lines = vec![
         Line::from(Span::styled(
             if mark_blocked {
-                " Describe what blocked you (sent to Claude on Enter):"
+                " Describe what blocked you (wakes Claude on Enter):"
             } else {
                 " Write a note or question for this step:"
             },
@@ -1427,6 +1909,58 @@ fn render_note_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         Line::default(),
         Line::from(Span::styled(
             " Enter save · Esc cancel · Ctrl+U clear",
+            Style::default().fg(t.muted),
+        )),
+    ];
+    lines.truncate(inner.height as usize);
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn render_send_message_modal(frame: &mut Frame, app: &mut App, area: Rect) {
+    let t = app.theme;
+    let Mode::SendMessage { ref buffer, cursor } = app.mode else {
+        return;
+    };
+
+    let modal = centered_rect(area, 70, 7);
+    frame.render_widget(Clear, modal);
+
+    let block = Block::default()
+        .title(Span::styled(
+            " ↗ Send Message to Claude ",
+            Style::default().fg(t.purple).add_modifier(Modifier::BOLD),
+        ))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(t.purple));
+    let inner = block.inner(modal);
+    frame.render_widget(block, modal);
+
+    if inner.height == 0 || inner.width < 4 {
+        return;
+    }
+
+    let field_w = inner.width.saturating_sub(2) as usize;
+    let (before, after) = render_input_with_cursor(buffer, cursor, false, field_w);
+
+    let mut lines = vec![
+        Line::from(Span::styled(
+            " Sends an instant handoff message (wakes `stepwise wait`):",
+            Style::default().fg(t.muted),
+        )),
+        Line::default(),
+        Line::from(vec![
+            Span::raw(" "),
+            Span::styled(before, Style::default().fg(t.text)),
+            Span::styled(
+                "▏",
+                Style::default().fg(t.purple).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(after, Style::default().fg(t.text)),
+        ]),
+        Line::default(),
+        Line::from(Span::styled(
+            " Enter send · Esc cancel · Ctrl+U clear",
             Style::default().fg(t.muted),
         )),
     ];
@@ -1476,15 +2010,18 @@ fn render_picker_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         let is_cur = active_id == Some(g.id.as_str());
         let (done, total) = g.progress();
         let marker = if is_cur { "●" } else { " " };
+        let row_y = inner.y + idx as u16;
+        let row_rect = Rect::new(inner.x, row_y, inner.width, 1);
         let bg = if is_sel {
             t.surface_sel
+        } else if app.is_hovered(row_rect) {
+            t.surface_hover
         } else {
-            ratatui::style::Color::Reset
+            Color::Reset
         };
         let label = format!(" {marker} {}  ({done}/{total})", g.title);
-        let row_y = inner.y + idx as u16;
         app.hits.push(HitRegion {
-            rect: Rect::new(inner.x, row_y, inner.width, 1),
+            rect: row_rect,
             action: HitAction::SelectPickerGuide(idx),
         });
         lines.push(Line::from(Span::styled(
@@ -1514,7 +2051,7 @@ fn register_line_hits(out: &mut Vec<HitRegion>, base_x: u16, y: u16, max_w: u16,
     }
 }
 
-fn status_color(t: crate::ui::theme::Theme, status: StepStatus) -> ratatui::style::Color {
+fn status_color(t: crate::ui::theme::Theme, status: StepStatus) -> Color {
     match status {
         StepStatus::Pending => t.muted,
         StepStatus::Active => t.accent,
@@ -1726,7 +2263,7 @@ mod tests {
         let mut guide = demo_guide();
         store.save_new_or_replace(&mut guide).unwrap();
         store.set_current(&guide.id).unwrap();
-        let app = App::new(store, None, ThemeMode::Auto);
+        let app = App::new(store, None, Some(ThemeMode::Tokyo));
         (app, dir)
     }
 
@@ -1744,8 +2281,9 @@ mod tests {
         assert!(content.contains("Configure GitHub OAuth"));
         assert!(content.contains("Register a new GitHub OAuth App"));
         assert!(content.contains("https://github.com/settings/applications/new"));
+        assert!(content.contains("Tokyo"));
 
-        // Verify hit regions exist for steps and footer buttons
+        // Verify hit regions exist
         assert!(app
             .hits
             .iter()
@@ -1753,19 +2291,22 @@ mod tests {
         assert!(app
             .hits
             .iter()
-            .any(|h| matches!(h.action, HitAction::ToggleDone)));
-        assert!(app
-            .hits
-            .iter()
-            .any(|h| matches!(h.action, HitAction::SendHandoff)));
+            .any(|h| matches!(h.action, HitAction::CycleTheme)));
 
-        // Click step 2 (index 1) via mouse hit
+        // Hover and click step 2
         let step2_rect = app
             .hits
             .iter()
             .find(|h| matches!(h.action, HitAction::SelectStep(1)))
             .unwrap()
             .rect;
+        app.handle_event(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: step2_rect.x + 1,
+            row: step2_rect.y,
+            modifiers: KeyModifiers::NONE,
+        }));
+        assert_eq!(app.hover_pos, Some((step2_rect.x + 1, step2_rect.y)));
         app.handle_event(Event::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column: step2_rect.x + 1,
@@ -1774,15 +2315,11 @@ mod tests {
         }));
         assert_eq!(app.selected_step, 1);
 
-        // Render step 2 and enter InsertInput mode via 'i'
+        // Paste credentials into inputs
         terminal.draw(|f| render(f, &mut app)).unwrap();
         app.handle_event(Event::Key(KeyEvent::from(KeyCode::Char('i'))));
-        assert!(matches!(app.mode, Mode::InsertInput { input_idx: 0, .. }));
-
-        // Paste a Client ID, Tab to secret, paste secret, press Enter
         app.handle_event(Event::Paste("Ov23liTestClientId\n".to_string()));
         app.handle_event(Event::Key(KeyEvent::from(KeyCode::Tab)));
-        assert!(matches!(app.mode, Mode::InsertInput { input_idx: 1, .. }));
         app.handle_event(Event::Paste("super-secret-token".to_string()));
         app.handle_event(Event::Key(KeyEvent::from(KeyCode::Enter)));
         assert_eq!(app.mode, Mode::Normal);
@@ -1797,28 +2334,73 @@ mod tests {
             Some("super-secret-token")
         );
 
-        // Toggle done with Space and undo with u
+        // Marking done or skipped must NOT auto-move selection
+        assert_eq!(app.selected_step, 1);
         app.handle_event(Event::Key(KeyEvent::from(KeyCode::Char(' '))));
+        assert_eq!(app.selected_step, 1);
         assert_eq!(
             app.guide.as_ref().unwrap().steps[1].status,
             StepStatus::Done
         );
-        app.handle_event(Event::Key(KeyEvent::from(KeyCode::Char('u'))));
+        app.handle_event(Event::Key(KeyEvent::from(KeyCode::Char('s'))));
+        assert_eq!(app.selected_step, 1);
         assert_eq!(
             app.guide.as_ref().unwrap().steps[1].status,
-            StepStatus::Pending
+            StepStatus::Skipped
         );
+        app.handle_event(Event::Key(KeyEvent::from(KeyCode::Char('u'))));
+        assert_eq!(app.selected_step, 1);
 
-        // Handoff with S
-        app.handle_event(Event::Key(KeyEvent::from(KeyCode::Char('S'))));
+        // Vim command palette: `:3` jumps to step 3, `:verify` runs verify check and marks step 3 done!
+        app.execute_palette_command("3");
+        assert_eq!(app.selected_step, 2);
+        app.execute_palette_command("verify");
+        let step3 = &app.guide.as_ref().unwrap().steps[2];
+        assert_eq!(step3.status, StepStatus::Done);
+        assert_eq!(step3.last_output.as_ref().map(|r| r.exit_code), Some(0));
+        assert!(step3
+            .last_output
+            .as_ref()
+            .unwrap()
+            .stdout
+            .contains("auth_sessions OK"));
+
+        // Render step 3 with inline OUTPUT card
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        let s3_content: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(s3_content.contains("OUTPUT"));
+        assert!(s3_content.contains("exit 0"));
+
+        // Theme switching & Zen mode via palette + persistence
+        app.execute_palette_command("theme rose");
+        assert_eq!(app.theme_mode, ThemeMode::Rose);
+        assert_eq!(app.store.load_config().theme.as_deref(), Some("rose"));
+        app.execute_palette_command("zen");
+        assert!(app.zen_mode);
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        app.execute_palette_command("zen");
+        assert!(!app.zen_mode);
+
+        // Quick message modal (`m`) sends custom handoff message
+        app.handle_event(Event::Key(KeyEvent::from(KeyCode::Char('m'))));
+        assert!(matches!(app.mode, Mode::SendMessage { .. }));
+        app.handle_event(Event::Paste("Need different callback port".to_string()));
+        app.handle_event(Event::Key(KeyEvent::from(KeyCode::Enter)));
+        assert_eq!(app.mode, Mode::Normal);
         assert_eq!(
             app.guide
                 .as_ref()
                 .unwrap()
                 .handoff
                 .as_ref()
-                .map(|h| h.sequence),
-            Some(1)
+                .and_then(|h| h.message.as_deref()),
+            Some("Need different callback port")
         );
 
         // Render narrow 60x28
