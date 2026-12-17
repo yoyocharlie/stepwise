@@ -61,6 +61,33 @@ fn prepare_modal_frame(
     frame.render_widget(Clear, modal);
     fill_rect(frame.buffer_mut(), modal, t.chassis_dark);
 
+    // Brutalist offset drop shadow (right + bottom edge)
+    if !t.no_color {
+        let shadow_bg = if t.is_light { t.ink } else { t.pad_shadow };
+        let sh_right_x = modal.x.saturating_add(modal.width);
+        let sh_bot_y = modal.y.saturating_add(modal.height);
+        if sh_right_x < full_area.x.saturating_add(full_area.width) && modal.height >= 2 {
+            fill_rect(
+                frame.buffer_mut(),
+                Rect::new(sh_right_x, modal.y + 1, 1, modal.height),
+                shadow_bg,
+            );
+        }
+        if sh_bot_y < full_area.y.saturating_add(full_area.height) && modal.width >= 2 {
+            let bot_w = modal.width.min(
+                full_area
+                    .x
+                    .saturating_add(full_area.width)
+                    .saturating_sub(modal.x + 1),
+            );
+            fill_rect(
+                frame.buffer_mut(),
+                Rect::new(modal.x + 1, sh_bot_y, bot_w, 1),
+                shadow_bg,
+            );
+        }
+    }
+
     let block = Block::default()
         .title(Line::from(vec![
             Span::styled(stamp.to_string(), stamp_style),
@@ -73,7 +100,7 @@ fn prepare_modal_frame(
             ),
         ]))
         .borders(Borders::ALL)
-        .border_type(BorderType::Plain)
+        .border_type(BorderType::Thick)
         .border_style(Style::default().fg(border_fg).bg(t.chassis_dark));
     let inner = block.inner(modal);
     frame.render_widget(block, modal);

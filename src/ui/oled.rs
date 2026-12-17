@@ -390,7 +390,7 @@ pub fn render_oled_panel(frame: &mut Frame, app: &mut App, area: Rect) {
         _ => None,
     };
     let top_chrome_h: u16 = if has_top_seam { 2 } else { 1 };
-    let show_composer_rule = pending.is_none() && area.height >= top_chrome_h + 3;
+    let show_composer_rule = pending.is_none() && area.height >= 10;
     let bot_chrome_h: u16 = if show_composer_rule { 2 } else { 1 };
 
     let avail_mid_h = area.height.saturating_sub(top_chrome_h + bot_chrome_h);
@@ -683,6 +683,11 @@ fn render_confirm_tray(frame: &mut Frame, app: &mut App, pending: &PendingHandof
     let mut lb = LineBuilder::new();
     lb.push("▎  ", Style::default().fg(t.accent_oled).bg(bg));
     lb.push_hit(" a  Commit ", t.ok_keycap(), HitAction::ApproveHandoff);
+    lb.push_hit(
+        "▌",
+        Style::default().fg(t.ok_shadow).bg(bg),
+        HitAction::ApproveHandoff,
+    );
     lb.push("  ", bg_style);
     lb.push_hit(
         " d  Cancel ",
@@ -692,9 +697,14 @@ fn render_confirm_tray(frame: &mut Frame, app: &mut App, pending: &PendingHandof
             .add_modifier(Modifier::BOLD),
         HitAction::CancelHandoff,
     );
+    lb.push_hit(
+        "▌",
+        Style::default().fg(t.oled_bg).bg(bg),
+        HitAction::CancelHandoff,
+    );
     if has_missing {
         let edit_btn = " i  Edit missing ";
-        if lb.col() + 2 + UnicodeWidthStr::width(edit_btn) as u16 <= area.width {
+        if lb.col() + 3 + UnicodeWidthStr::width(edit_btn) as u16 <= area.width {
             lb.push("  ", bg_style);
             lb.push_hit(
                 edit_btn,
@@ -702,6 +712,11 @@ fn render_confirm_tray(frame: &mut Frame, app: &mut App, pending: &PendingHandof
                     .fg(t.led_warn)
                     .bg(cancel_bg)
                     .add_modifier(Modifier::BOLD),
+                HitAction::EditMissingInput,
+            );
+            lb.push_hit(
+                "▌",
+                Style::default().fg(t.oled_bg).bg(bg),
                 HitAction::EditMissingInput,
             );
         }
@@ -723,7 +738,7 @@ fn render_oled_composer(frame: &mut Frame, app: &mut App, area: Rect) {
     let has_text = !app.oled_composer.is_empty();
 
     let send_btn = " Send ↵ ";
-    let send_w = UnicodeWidthStr::width(send_btn) as u16;
+    let send_w = UnicodeWidthStr::width(send_btn) as u16 + 2; // btn + ▌ + trailing pad
     let mut lb = LineBuilder::new();
 
     let prompt_style = Style::default()
@@ -779,7 +794,8 @@ fn render_oled_composer(frame: &mut Frame, app: &mut App, area: Rect) {
         panel,
         HitAction::FocusOledCompose,
     );
-    let send_style = if has_text {
+    let send_active = has_text || composing;
+    let send_style = if send_active {
         t.accent_keycap()
     } else {
         Style::default()
@@ -787,7 +803,18 @@ fn render_oled_composer(frame: &mut Frame, app: &mut App, area: Rect) {
             .bg(t.oled_rule)
             .add_modifier(Modifier::BOLD)
     };
+    let send_sh = if send_active {
+        t.accent_deep
+    } else {
+        t.oled_bg
+    };
     lb.push_hit(send_btn, send_style, HitAction::SubmitOledCompose);
+    lb.push_hit(
+        "▌",
+        Style::default().fg(send_sh).bg(t.oled_panel),
+        HitAction::SubmitOledCompose,
+    );
+    lb.push(" ", panel);
 
     let vl = lb.finish();
     register_line_hits(&mut app.hits, area.x, area.y, area.width, &vl.hits);

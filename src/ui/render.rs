@@ -31,10 +31,17 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     // Full-frame anodized faceplate fill
     fill_rect(frame.buffer_mut(), area, t.chassis);
 
+    let top_h: u16 = if area.height >= 38 {
+        4
+    } else if area.height >= 26 {
+        3
+    } else {
+        2
+    };
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(2),
+            Constraint::Length(top_h),
             Constraint::Min(4),
             Constraint::Length(2),
         ])
@@ -106,7 +113,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
                     let mut oled_h = if is_short {
                         ((right_area.height as u32 * 38) / 100).clamp(6, 9) as u16
                     } else {
-                        ((right_area.height as u32 * 34) / 100).clamp(9, 14) as u16
+                        ((right_area.height as u32 * 28) / 100).clamp(8, 13) as u16
                     };
                     if confirm_open {
                         oled_h = oled_h
@@ -905,11 +912,23 @@ mod tests {
             );
             assert!(txt.contains("◆ stepwise"), "missing ◆ stepwise at {w}x{h}");
             if expect_full_5row {
-                assert!(txt.contains("CH 01"), "missing framed CH 01 at {w}x{h}");
+                assert!(txt.contains("CH 01"), "missing physical CH 01 at {w}x{h}");
             }
-            assert!(txt.contains('┌'), "missing top card frame at {w}x{h}");
-            assert!(txt.contains('┕'), "missing bottom card lip at {w}x{h}");
-            assert!(txt.contains('┏'), "missing stopwatch bezel at {w}x{h}");
+            assert!(txt.contains('▁'), "missing flush top keycap rim at {w}x{h}");
+            assert!(
+                txt.contains('▏'),
+                "missing flush left keycap rim at {w}x{h}"
+            );
+            assert!(txt.contains('▌'), "missing right 3D shadow wall at {w}x{h}");
+            assert!(txt.contains('▀'), "missing bottom 3D keycap lip at {w}x{h}");
+            assert!(
+                txt.contains('▘'),
+                "missing bottom-right 3D corner at {w}x{h}"
+            );
+            assert!(
+                txt.contains('▗'),
+                "missing recessed stopwatch bezel at {w}x{h}"
+            );
         }
 
         // Narrow horizontal rack below 78 cols

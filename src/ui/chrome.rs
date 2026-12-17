@@ -1,14 +1,24 @@
 use crate::model::CopyKind;
 use crate::ui::app::{palette_suggestion, App, Focus, HitAction, HwMode, Mode, ToastKind};
 use crate::ui::text::{
-    draw_heavy_box_bot_row, draw_heavy_box_top_row, draw_heavy_rule_row, draw_lip_row, fill_rect,
-    register_line_hits, render_input_with_cursor, render_scope_wave, truncate_display, LineBuilder,
+    draw_heavy_rule_row, draw_keycap_lip_row, draw_keycap_top_row, draw_recessed_bot_row,
+    draw_recessed_top_row, fill_rect, register_line_hits, render_input_with_cursor,
+    render_scope_wave, truncate_display, LineBuilder,
 };
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
+
+struct KeycapSpan {
+    x: u16,
+    total_w: u16,
+    rim_fg: Color,
+    lip_fg: Color,
+    shadow_fg: Color,
+    action: Option<HitAction>,
+}
 
 pub fn render_top_plate(frame: &mut Frame, app: &mut App, area: Rect) {
     if area.width == 0 || area.height == 0 {
@@ -17,23 +27,40 @@ pub fn render_top_plate(frame: &mut Frame, app: &mut App, area: Rect) {
     let t = app.theme;
     fill_rect(frame.buffer_mut(), area, t.chassis_dark);
 
-    let row0 = Rect::new(area.x, area.y, area.width, 1);
+    let full_3d = area.height >= 3;
+    let face_y = if full_3d { area.y + 1 } else { area.y };
+    let face_row = Rect::new(area.x, face_y, area.width, 1);
     let mut lb = LineBuilder::new();
     let base_bg = Style::default().bg(t.chassis_dark);
+    let mut keycaps: Vec<KeycapSpan> = Vec::new();
 
-    // 1-cell leading margin for left/right symmetry + brand stamp
+    // 1-cell leading margin + tactile machined brand stamp
     lb.push(" ", base_bg);
-    lb.push(" ◆ stepwise ", t.accent_keycap());
+    {
+        let x = area.x + lb.col();
+        let brand = " ◆ stepwise ";
+        let body_w = UnicodeWidthStr::width(brand) as u16;
+        lb.push(brand, t.accent_keycap());
+        lb.push("▌", Style::default().fg(t.accent_deep).bg(t.chassis_dark));
+        keycaps.push(KeycapSpan {
+            x,
+            total_w: body_w + 1,
+            rim_fg: t.accent,
+            lip_fg: t.accent_deep,
+            shadow_fg: t.accent_deep,
+            action: None,
+        });
+    }
     lb.push(" ", base_bg);
 
     if let Some(ref guide) = app.guide {
         let (done, total) = guide.progress();
         let all_done = guide.all_finished();
-        let compact_sw = area.width < 76;
-        let show_theme_chip = area.width >= 98;
-        let show_zen_chip = area.width >= 106 || (app.zen_mode && area.width >= 82);
-        let show_gauge = area.width >= 68;
-        let bar_w: usize = if area.width >= 94 { 8 } else { 5 };
+        let compact_sw = area.width < 84;
+        let show_theme_chip = area.width >= 104;
+        let show_zen_chip = area.width >= 112 || (app.zen_mode && area.width >= 88);
+        let show_gauge = area.width >= 72;
+        let bar_w: usize = if area.width >= 98 { 8 } else { 5 };
 
         let sw_labels: [(HwMode, &str); 3] = if compact_sw {
             [
@@ -73,17 +100,18 @@ pub fn render_top_plate(frame: &mut Frame, app: &mut App, area: Rect) {
         let theme_chip = format!(" {} ", app.theme_mode.chip_name());
         let zen_chip = if app.zen_mode { " ◫ Zen " } else { " ◫ " };
 
+        // Each 3D switch occupies `1 (▏) + label + 1 (▌)`
         let mut right_w: u16 = sw_labels
             .iter()
-            .map(|(_, s)| UnicodeWidthStr::width(*s) as u16)
+            .map(|(_, s)| UnicodeWidthStr::width(*s) as u16 + 2)
             .sum::<u16>()
             + 2 // 1-space gap between 3 switch caps
             + 1; // trailing right pad
         if show_theme_chip {
-            right_w += 2 + UnicodeWidthStr::width(theme_chip.as_str()) as u16;
+            right_w += 1 + UnicodeWidthStr::width(theme_chip.as_str()) as u16 + 2;
         }
         if show_zen_chip {
-            right_w += 1 + UnicodeWidthStr::width(zen_chip) as u16;
+            right_w += 1 + UnicodeWidthStr::width(zen_chip) as u16 + 2;
         }
 
         let count_str = format!(" {:02}/{:02}", done, total);
@@ -100,7 +128,7 @@ pub fn render_top_plate(frame: &mut Frame, app: &mut App, area: Rect) {
         if avail_title >= 4 {
             let title = truncate_display(&guide.title, avail_title as usize);
             let title_w = UnicodeWidthStr::width(title.as_str()) as u16;
-            let title_rect = Rect::new(area.x + lb.col(), area.y, title_w, 1);
+            let title_rect = Rect::new(area.x + lb.col(), face_y, title_w, 1);
             let title_bg = if app.is_hovered(title_rect) {
                 t.pad_hover
             } else {
@@ -130,7 +158,9 @@ pub fn render_top_plate(frame: &mut Frame, app: &mut App, area: Rect) {
             if empty > 0 {
                 lb.push(
                     "░".repeat(empty),
-                    Style::default().fg(t.muted).bg(t.chassis_dark),
+                    Style::default()
+                        .fg(if t.is_light { t.pad_border } else { t.bezel })
+                        .bg(t.chassis_dark),
                 );
             }
             lb.push(count_str, Style::default().fg(t.ink2).bg(t.chassis_dark));
@@ -152,85 +182,257 @@ pub fn render_top_plate(frame: &mut Frame, app: &mut App, area: Rect) {
             if i > 0 {
                 lb.push(" ", base_bg);
             }
-            let w = UnicodeWidthStr::width(*lbl) as u16;
-            let btn_rect = Rect::new(area.x + lb.col(), area.y, w, 1);
+            let lbl_w = UnicodeWidthStr::width(*lbl) as u16;
+            let total_w = lbl_w + 2;
+            let x = area.x + lb.col();
+            let hit_rect = Rect::new(
+                x,
+                if full_3d { area.y } else { face_y },
+                total_w,
+                if full_3d { 3 } else { 1 },
+            );
             let active = app.hw_mode == *mode;
-            let style = if active {
-                t.accent_keycap()
+            let hovered = !active && app.is_hovered(hit_rect);
+            let action = HitAction::SetHwMode(*mode);
+
+            if active {
+                lb.push_hit(
+                    "▏",
+                    Style::default().fg(t.accent).bg(t.accent),
+                    action.clone(),
+                );
+                lb.push_hit(*lbl, t.accent_keycap(), action.clone());
+                lb.push_hit(
+                    "▌",
+                    Style::default().fg(t.accent_deep).bg(t.chassis_dark),
+                    action.clone(),
+                );
+                keycaps.push(KeycapSpan {
+                    x,
+                    total_w,
+                    rim_fg: t.accent,
+                    lip_fg: t.accent_deep,
+                    shadow_fg: t.accent_deep,
+                    action: Some(action),
+                });
             } else {
-                let bg = if app.is_hovered(btn_rect) {
-                    t.pad_hover
-                } else {
-                    t.pad
-                };
-                Style::default()
-                    .fg(t.ink2)
-                    .bg(bg)
-                    .add_modifier(Modifier::BOLD)
-            };
-            lb.push_hit(*lbl, style, HitAction::SetHwMode(*mode));
+                let bg = if hovered { t.pad_hover } else { t.pad };
+                let rim = if hovered { t.ink } else { t.pad_border };
+                lb.push_hit("▏", Style::default().fg(rim).bg(bg), action.clone());
+                lb.push_hit(
+                    *lbl,
+                    Style::default()
+                        .fg(if hovered { t.ink } else { t.ink2 })
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD),
+                    action.clone(),
+                );
+                lb.push_hit(
+                    "▌",
+                    Style::default().fg(t.pad_shadow).bg(t.chassis_dark),
+                    action.clone(),
+                );
+                keycaps.push(KeycapSpan {
+                    x,
+                    total_w,
+                    rim_fg: rim,
+                    lip_fg: t.pad_shadow,
+                    shadow_fg: t.pad_shadow,
+                    action: Some(action),
+                });
+            }
         }
 
         if show_theme_chip {
-            lb.push("  ", base_bg);
-            let chip_w = UnicodeWidthStr::width(theme_chip.as_str()) as u16;
-            let chip_rect = Rect::new(area.x + lb.col(), area.y, chip_w, 1);
-            let chip_bg = if app.is_hovered(chip_rect) {
-                t.pad_hover
-            } else {
-                t.pad
-            };
+            lb.push(" ", base_bg);
+            let lbl_w = UnicodeWidthStr::width(theme_chip.as_str()) as u16;
+            let total_w = lbl_w + 2;
+            let x = area.x + lb.col();
+            let hit_rect = Rect::new(
+                x,
+                if full_3d { area.y } else { face_y },
+                total_w,
+                if full_3d { 3 } else { 1 },
+            );
+            let hovered = app.is_hovered(hit_rect);
+            let bg = if hovered { t.pad_hover } else { t.pad };
+            let rim = if hovered { t.ink } else { t.pad_border };
+            lb.push_hit("▏", Style::default().fg(rim).bg(bg), HitAction::CycleTheme);
             lb.push_hit(
                 theme_chip,
-                Style::default().fg(t.ink2).bg(chip_bg),
+                Style::default()
+                    .fg(if hovered { t.ink } else { t.ink2 })
+                    .bg(bg),
                 HitAction::CycleTheme,
             );
+            lb.push_hit(
+                "▌",
+                Style::default().fg(t.pad_shadow).bg(t.chassis_dark),
+                HitAction::CycleTheme,
+            );
+            keycaps.push(KeycapSpan {
+                x,
+                total_w,
+                rim_fg: rim,
+                lip_fg: t.pad_shadow,
+                shadow_fg: t.pad_shadow,
+                action: Some(HitAction::CycleTheme),
+            });
         }
 
         if show_zen_chip {
             lb.push(" ", base_bg);
-            let zen_w = UnicodeWidthStr::width(zen_chip) as u16;
-            let zen_rect = Rect::new(area.x + lb.col(), area.y, zen_w, 1);
-            let zen_style = if app.zen_mode {
-                t.accent_keycap()
+            let lbl_w = UnicodeWidthStr::width(zen_chip) as u16;
+            let total_w = lbl_w + 2;
+            let x = area.x + lb.col();
+            let hit_rect = Rect::new(
+                x,
+                if full_3d { area.y } else { face_y },
+                total_w,
+                if full_3d { 3 } else { 1 },
+            );
+            let hovered = !app.zen_mode && app.is_hovered(hit_rect);
+            if app.zen_mode {
+                lb.push_hit(
+                    "▏",
+                    Style::default().fg(t.accent).bg(t.accent),
+                    HitAction::ToggleZen,
+                );
+                lb.push_hit(zen_chip, t.accent_keycap(), HitAction::ToggleZen);
+                lb.push_hit(
+                    "▌",
+                    Style::default().fg(t.accent_deep).bg(t.chassis_dark),
+                    HitAction::ToggleZen,
+                );
+                keycaps.push(KeycapSpan {
+                    x,
+                    total_w,
+                    rim_fg: t.accent,
+                    lip_fg: t.accent_deep,
+                    shadow_fg: t.accent_deep,
+                    action: Some(HitAction::ToggleZen),
+                });
             } else {
-                let bg = if app.is_hovered(zen_rect) {
-                    t.pad_hover
-                } else {
-                    t.pad
-                };
-                Style::default().fg(t.ink2).bg(bg)
-            };
-            lb.push_hit(zen_chip, zen_style, HitAction::ToggleZen);
+                let bg = if hovered { t.pad_hover } else { t.pad };
+                let rim = if hovered { t.ink } else { t.pad_border };
+                lb.push_hit("▏", Style::default().fg(rim).bg(bg), HitAction::ToggleZen);
+                lb.push_hit(
+                    zen_chip,
+                    Style::default()
+                        .fg(if hovered { t.ink } else { t.ink2 })
+                        .bg(bg),
+                    HitAction::ToggleZen,
+                );
+                lb.push_hit(
+                    "▌",
+                    Style::default().fg(t.pad_shadow).bg(t.chassis_dark),
+                    HitAction::ToggleZen,
+                );
+                keycaps.push(KeycapSpan {
+                    x,
+                    total_w,
+                    rim_fg: rim,
+                    lip_fg: t.pad_shadow,
+                    shadow_fg: t.pad_shadow,
+                    action: Some(HitAction::ToggleZen),
+                });
+            }
         }
         lb.push_pad_to(area.width, ' ', base_bg);
     } else {
         lb.push("Standby", Style::default().fg(t.muted).bg(t.chassis_dark));
         if area.width >= 50 {
             let chip = format!(" {} ", app.theme_mode.chip_name());
-            let chip_w = UnicodeWidthStr::width(chip.as_str()) as u16;
-            let target = area.width.saturating_sub(chip_w + 1);
+            let total_w = UnicodeWidthStr::width(chip.as_str()) as u16 + 2;
+            let target = area.width.saturating_sub(total_w + 1);
             lb.push_pad_to(target, ' ', base_bg);
-            let chip_rect = Rect::new(area.x + lb.col(), area.y, chip_w, 1);
-            let chip_bg = if app.is_hovered(chip_rect) {
-                t.pad_hover
-            } else {
-                t.pad
-            };
+            let x = area.x + lb.col();
+            let hit_rect = Rect::new(
+                x,
+                if full_3d { area.y } else { face_y },
+                total_w,
+                if full_3d { 3 } else { 1 },
+            );
+            let hovered = app.is_hovered(hit_rect);
+            let bg = if hovered { t.pad_hover } else { t.pad };
+            let rim = if hovered { t.ink } else { t.pad_border };
+            lb.push_hit("▏", Style::default().fg(rim).bg(bg), HitAction::CycleTheme);
             lb.push_hit(
                 chip,
-                Style::default().fg(t.ink2).bg(chip_bg),
+                Style::default()
+                    .fg(if hovered { t.ink } else { t.ink2 })
+                    .bg(bg),
                 HitAction::CycleTheme,
             );
+            lb.push_hit(
+                "▌",
+                Style::default().fg(t.pad_shadow).bg(t.chassis_dark),
+                HitAction::CycleTheme,
+            );
+            keycaps.push(KeycapSpan {
+                x,
+                total_w,
+                rim_fg: rim,
+                lip_fg: t.pad_shadow,
+                shadow_fg: t.pad_shadow,
+                action: Some(HitAction::CycleTheme),
+            });
         }
         lb.push_pad_to(area.width, ' ', base_bg);
     }
 
     let vl = lb.finish();
-    register_line_hits(&mut app.hits, row0.x, row0.y, row0.width, &vl.hits);
-    frame.render_widget(Paragraph::new(vl.line), row0);
+    register_line_hits(
+        &mut app.hits,
+        face_row.x,
+        face_row.y,
+        face_row.width,
+        &vl.hits,
+    );
+    frame.render_widget(Paragraph::new(vl.line), face_row);
 
-    if area.height >= 2 {
+    // Draw top rims (row 0) and 3D extruded bottom lips (row 2) for every top-plate hardware switch
+    if full_3d {
+        let buf = frame.buffer_mut();
+        if area.height == 3 {
+            draw_keycap_top_row(
+                buf,
+                area.x,
+                area.y + 2,
+                area.width.saturating_add(1),
+                t.bezel,
+                t.chassis_dark,
+            );
+        }
+        for cap in &keycaps {
+            draw_keycap_top_row(buf, cap.x, area.y, cap.total_w, cap.rim_fg, t.chassis_dark);
+            draw_keycap_lip_row(
+                buf,
+                cap.x,
+                area.y + 2,
+                cap.total_w,
+                cap.lip_fg,
+                cap.shadow_fg,
+                t.chassis_dark,
+            );
+            if let Some(ref action) = cap.action {
+                app.hits.push(crate::ui::app::HitRegion {
+                    rect: Rect::new(cap.x, area.y, cap.total_w, 3),
+                    action: action.clone(),
+                });
+            }
+        }
+        if area.height >= 4 {
+            draw_heavy_rule_row(
+                frame.buffer_mut(),
+                area.x,
+                area.y + 3,
+                area.width,
+                t.bezel,
+                t.chassis_dark,
+            );
+        }
+    } else if area.height >= 2 {
         draw_heavy_rule_row(
             frame.buffer_mut(),
             area.x,
@@ -538,18 +740,18 @@ pub fn render_empty_standby(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 
     let bay_w = area.width.saturating_sub(2).min(74);
-    let max_bay_h = area.height.saturating_sub(3).max(2).min(area.height);
+    let max_bay_h = area.height.saturating_sub(4).max(2).min(area.height);
     let bay_h = 8u16.min(max_bay_h);
-    let has_btns = area.height >= bay_h + 3;
-    let total_block_h = if has_btns { bay_h + 3 } else { bay_h };
+    let has_btns = area.height >= bay_h + 4;
+    let total_block_h = if has_btns { bay_h + 4 } else { bay_h };
     let top_y = area.y + area.height.saturating_sub(total_block_h) / 2;
     let bay_x = area.x + area.width.saturating_sub(bay_w) / 2;
     let bay = Rect::new(bay_x, top_y, bay_w, bay_h);
 
-    // Framed recessed OLED bay (supports compact standby down to bay_h >= 2)
+    // Flush machined recessed OLED bay (supports compact standby down to bay_h >= 2)
     if bay.height >= 2 {
         let bezel_s = Style::default().fg(t.bezel).bg(t.chassis);
-        draw_heavy_box_top_row(
+        draw_recessed_top_row(
             frame.buffer_mut(),
             bay.x,
             bay.y,
@@ -567,7 +769,7 @@ pub fn render_empty_standby(frame: &mut Frame, app: &mut App, area: Rect) {
             // Row 0: Status row
             {
                 let mut lb = LineBuilder::new();
-                lb.push("┃", bezel_s);
+                lb.push("▐", bezel_s);
                 lb.push("  ● ", Style::default().fg(t.accent_oled).bg(t.oled_bg));
                 lb.push(
                     "Standby",
@@ -583,15 +785,15 @@ pub fn render_empty_standby(frame: &mut Frame, app: &mut App, area: Rect) {
                     lb.push(right, Style::default().fg(t.oled_muted).bg(t.oled_bg));
                 }
                 lb.push_pad_to(bay.width.saturating_sub(1), ' ', oled);
-                lb.push("┃", bezel_s);
+                lb.push("▌", bezel_s);
                 lines.push(lb.finish().line);
             }
 
             if inner_h >= 5 {
                 let mut blank = LineBuilder::new();
-                blank.push("┃", bezel_s);
+                blank.push("▐", bezel_s);
                 blank.push_pad_to(bay.width.saturating_sub(1), ' ', oled);
-                blank.push("┃", bezel_s);
+                blank.push("▌", bezel_s);
                 lines.push(blank.finish().line);
             }
 
@@ -602,7 +804,7 @@ pub fn render_empty_standby(frame: &mut Frame, app: &mut App, area: Rect) {
                     interior_w.saturating_sub(4) as usize,
                 );
                 let mut lb = LineBuilder::new();
-                lb.push("┃", bezel_s);
+                lb.push("▐", bezel_s);
                 lb.push("  ", oled);
                 lb.push(
                     msg,
@@ -612,7 +814,7 @@ pub fn render_empty_standby(frame: &mut Frame, app: &mut App, area: Rect) {
                         .add_modifier(Modifier::BOLD),
                 );
                 lb.push_pad_to(bay.width.saturating_sub(1), ' ', oled);
-                lb.push("┃", bezel_s);
+                lb.push("▌", bezel_s);
                 lines.push(lb.finish().line);
             }
 
@@ -620,7 +822,7 @@ pub fn render_empty_standby(frame: &mut Frame, app: &mut App, area: Rect) {
             if inner_h >= 3 {
                 let full_w = interior_w.saturating_sub(4) as usize;
                 let mut lb = LineBuilder::new();
-                lb.push("┃", bezel_s);
+                lb.push("▐", bezel_s);
                 lb.push("  ", oled);
                 if full_w >= 68 {
                     let muted = Style::default().fg(t.oled_muted).bg(t.oled_bg);
@@ -638,15 +840,15 @@ pub fn render_empty_standby(frame: &mut Frame, app: &mut App, area: Rect) {
                     lb.push(sub, Style::default().fg(t.led_ok).bg(t.oled_bg));
                 }
                 lb.push_pad_to(bay.width.saturating_sub(1), ' ', oled);
-                lb.push("┃", bezel_s);
+                lb.push("▌", bezel_s);
                 lines.push(lb.finish().line);
             }
 
             if inner_h >= 6 {
                 let mut blank = LineBuilder::new();
-                blank.push("┃", bezel_s);
+                blank.push("▐", bezel_s);
                 blank.push_pad_to(bay.width.saturating_sub(1), ' ', oled);
-                blank.push("┃", bezel_s);
+                blank.push("▌", bezel_s);
                 lines.push(blank.finish().line);
             }
 
@@ -655,11 +857,11 @@ pub fn render_empty_standby(frame: &mut Frame, app: &mut App, area: Rect) {
                 let wave_w = interior_w.saturating_sub(4).max(4) as usize;
                 let wave = render_scope_wave(app.tick, false, false, wave_w);
                 let mut lb = LineBuilder::new();
-                lb.push("┃", bezel_s);
+                lb.push("▐", bezel_s);
                 lb.push("  ", oled);
                 lb.push(wave, Style::default().fg(t.oled_rule).bg(t.oled_bg));
                 lb.push_pad_to(bay.width.saturating_sub(1), ' ', oled);
-                lb.push("┃", bezel_s);
+                lb.push("▌", bezel_s);
                 lines.push(lb.finish().line);
             }
 
@@ -667,7 +869,7 @@ pub fn render_empty_standby(frame: &mut Frame, app: &mut App, area: Rect) {
             frame.render_widget(Paragraph::new(lines), inner);
         }
 
-        draw_heavy_box_bot_row(
+        draw_recessed_bot_row(
             frame.buffer_mut(),
             bay.x,
             bay.y + bay.height - 1,
@@ -681,18 +883,20 @@ pub fn render_empty_standby(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
-    // Tactile keycaps below OLED bay, dropping secondary caps cleanly on narrow screens
-    let btn_y = bay.y + bay.height + 1;
-    if btn_y >= area.y + area.height {
+    // 3-row brutalist physical keycaps below OLED bay
+    let rim_y = bay.y + bay.height + 1;
+    let btn_y = rim_y + 1;
+    let lip_y = btn_y + 1;
+    if lip_y >= area.y + area.height {
         return;
     }
 
     let b1 = " d  Load demo guide ";
     let b2 = " t  Faceplate ";
     let b3 = " ?  Controls ";
-    let b1_w = UnicodeWidthStr::width(b1) as u16;
-    let b2_w = UnicodeWidthStr::width(b2) as u16;
-    let b3_w = UnicodeWidthStr::width(b3) as u16;
+    let b1_w = UnicodeWidthStr::width(b1) as u16 + 2;
+    let b2_w = UnicodeWidthStr::width(b2) as u16 + 2;
+    let b3_w = UnicodeWidthStr::width(b3) as u16 + 2;
 
     let show_b3 = b1_w + 2 + b2_w + 2 + b3_w <= area.width;
     let show_b2 = b1_w + 2 + b2_w <= area.width;
@@ -711,38 +915,89 @@ pub fn render_empty_standby(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let mut lb = LineBuilder::new();
     let ch = Style::default().bg(t.chassis);
-    let r1 = Rect::new(start_x, btn_y, b1_w, 1);
-    lb.push_hit(b1, t.accent_keycap(), HitAction::LoadDemo);
+    let mut caps: Vec<KeycapSpan> = Vec::new();
 
-    let r2 = Rect::new(start_x + b1_w + 2, btn_y, b2_w, 1);
+    // Primary orange physical keycap
+    {
+        let x = start_x;
+        lb.push_hit(
+            "▏",
+            Style::default().fg(t.accent).bg(t.accent),
+            HitAction::LoadDemo,
+        );
+        lb.push_hit(b1, t.accent_keycap(), HitAction::LoadDemo);
+        lb.push_hit(
+            "▌",
+            Style::default().fg(t.accent_deep).bg(t.chassis),
+            HitAction::LoadDemo,
+        );
+        caps.push(KeycapSpan {
+            x,
+            total_w: b1_w,
+            rim_fg: t.accent,
+            lip_fg: t.accent_deep,
+            shadow_fg: t.accent_deep,
+            action: Some(HitAction::LoadDemo),
+        });
+    }
+
     if show_b2 {
         lb.push("  ", ch);
+        let x = start_x + b1_w + 2;
+        let hit_r = Rect::new(x, rim_y, b2_w, 3);
+        let hov = app.is_hovered(hit_r);
+        let bg = if hov { t.pad_hover } else { t.pad };
+        let rim = if hov { t.ink } else { t.pad_border };
+        lb.push_hit("▏", Style::default().fg(rim).bg(bg), HitAction::CycleTheme);
         lb.push_hit(
             b2,
             Style::default()
                 .fg(t.ink)
-                .bg(if app.is_hovered(r2) {
-                    t.pad_hover
-                } else {
-                    t.pad
-                })
+                .bg(bg)
                 .add_modifier(Modifier::BOLD),
             HitAction::CycleTheme,
         );
+        lb.push_hit(
+            "▌",
+            Style::default().fg(t.pad_shadow).bg(t.chassis),
+            HitAction::CycleTheme,
+        );
+        caps.push(KeycapSpan {
+            x,
+            total_w: b2_w,
+            rim_fg: rim,
+            lip_fg: t.pad_shadow,
+            shadow_fg: t.pad_shadow,
+            action: Some(HitAction::CycleTheme),
+        });
     }
 
-    let r3 = Rect::new(start_x + b1_w + 2 + b2_w + 2, btn_y, b3_w, 1);
     if show_b3 {
         lb.push("  ", ch);
+        let x = start_x + b1_w + 2 + b2_w + 2;
+        let hit_r = Rect::new(x, rim_y, b3_w, 3);
+        let hov = app.is_hovered(hit_r);
+        let bg = if hov { t.pad_hover } else { t.pad };
+        let rim = if hov { t.ink } else { t.pad_border };
+        lb.push_hit("▏", Style::default().fg(rim).bg(bg), HitAction::ToggleHelp);
         lb.push_hit(
             b3,
-            Style::default().fg(t.ink2).bg(if app.is_hovered(r3) {
-                t.pad_hover
-            } else {
-                t.pad
-            }),
+            Style::default().fg(if hov { t.ink } else { t.ink2 }).bg(bg),
             HitAction::ToggleHelp,
         );
+        lb.push_hit(
+            "▌",
+            Style::default().fg(t.pad_shadow).bg(t.chassis),
+            HitAction::ToggleHelp,
+        );
+        caps.push(KeycapSpan {
+            x,
+            total_w: b3_w,
+            rim_fg: rim,
+            lip_fg: t.pad_shadow,
+            shadow_fg: t.pad_shadow,
+            action: Some(HitAction::ToggleHelp),
+        });
     }
 
     let vl = lb.finish();
@@ -750,16 +1005,23 @@ pub fn render_empty_standby(frame: &mut Frame, app: &mut App, area: Rect) {
     register_line_hits(&mut app.hits, btn_row.x, btn_row.y, btn_row.width, &vl.hits);
     frame.render_widget(Paragraph::new(vl.line), btn_row);
 
-    // Extruded keycap lips on row below (only for rendered buttons)
-    let lip_y = btn_y + 1;
-    if lip_y < area.y + area.height {
-        let buf = frame.buffer_mut();
-        draw_lip_row(buf, r1.x, lip_y, r1.width, t.accent_deep, t.chassis);
-        if show_b2 {
-            draw_lip_row(buf, r2.x, lip_y, r2.width, t.pad_shadow, t.chassis);
-        }
-        if show_b3 {
-            draw_lip_row(buf, r3.x, lip_y, r3.width, t.pad_shadow, t.chassis);
+    let buf = frame.buffer_mut();
+    for cap in &caps {
+        draw_keycap_top_row(buf, cap.x, rim_y, cap.total_w, cap.rim_fg, t.chassis);
+        draw_keycap_lip_row(
+            buf,
+            cap.x,
+            lip_y,
+            cap.total_w,
+            cap.lip_fg,
+            cap.shadow_fg,
+            t.chassis,
+        );
+        if let Some(ref action) = cap.action {
+            app.hits.push(crate::ui::app::HitRegion {
+                rect: Rect::new(cap.x, rim_y, cap.total_w, 3),
+                action: action.clone(),
+            });
         }
     }
 }

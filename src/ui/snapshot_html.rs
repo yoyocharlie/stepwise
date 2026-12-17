@@ -55,6 +55,36 @@ fn escape_html(s: &str) -> String {
     out
 }
 
+fn block_cell_gradient(sym: &str, fg: &str, bg: &str) -> Option<String> {
+    // Match real terminal emulators (iTerm2, Ghostty, Kitty, WezTerm, Alacritty),
+    // which draw Unicode block elements flush across 100% of the cell box with zero gaps.
+    let css = match sym {
+        "█" => format!("background:{fg};"),
+        "▀" => format!("background:linear-gradient(to bottom,{fg} 50%,{bg} 50%);"),
+        "▄" => format!("background:linear-gradient(to bottom,{bg} 50%,{fg} 50%);"),
+        "▁" => format!("background:linear-gradient(to bottom,{bg} 86%,{fg} 86%);"),
+        "▔" => format!("background:linear-gradient(to bottom,{fg} 14%,{bg} 14%);"),
+        "▌" => format!("background:linear-gradient(to right,{fg} 50%,{bg} 50%);"),
+        "▐" => format!("background:linear-gradient(to right,{bg} 50%,{fg} 50%);"),
+        "▏" => format!("background:linear-gradient(to right,{fg} 16%,{bg} 16%);"),
+        "▎" => format!("background:linear-gradient(to right,{fg} 28%,{bg} 28%);"),
+        "▘" => format!(
+            "background:linear-gradient(to right,{fg} 50%,transparent 50%) top/100% 50% no-repeat,{bg};"
+        ),
+        "▝" => format!(
+            "background:linear-gradient(to right,transparent 50%,{fg} 50%) top/100% 50% no-repeat,{bg};"
+        ),
+        "▖" => format!(
+            "background:linear-gradient(to right,{fg} 50%,transparent 50%) bottom/100% 50% no-repeat,{bg};"
+        ),
+        "▗" => format!(
+            "background:linear-gradient(to right,transparent 50%,{fg} 50%) bottom/100% 50% no-repeat,{bg};"
+        ),
+        _ => return None,
+    };
+    Some(css)
+}
+
 pub fn buffer_to_html(buf: &Buffer, title: &str, subtitle: &str) -> String {
     let area = buf.area;
     let mut rows_html = String::new();
@@ -70,7 +100,8 @@ pub fn buffer_to_html(buf: &Buffer, title: &str, subtitle: &str) -> String {
                      text: &mut String| {
             if let Some((fg, bg, bold, dim)) = style_opt.take() {
                 if !text.is_empty() {
-                    let mut css = format!("color:{fg};background:{bg};");
+                    let w_ch = text.len();
+                    let mut css = format!("color:{fg};background:{bg};width:{w_ch}ch;");
                     if bold {
                         css.push_str("font-weight:700;");
                     }
@@ -88,7 +119,11 @@ pub fn buffer_to_html(buf: &Buffer, title: &str, subtitle: &str) -> String {
 
         while x < area.x + area.width {
             let cell = &buf[(x, y)];
-            let sym = cell.symbol();
+            let sym = if cell.symbol().is_empty() {
+                " "
+            } else {
+                cell.symbol()
+            };
             let reversed = cell.modifier.contains(Modifier::REVERSED);
             let bold = cell.modifier.contains(Modifier::BOLD);
             let dim = cell.modifier.contains(Modifier::DIM);
@@ -100,15 +135,35 @@ pub fn buffer_to_html(buf: &Buffer, title: &str, subtitle: &str) -> String {
             };
             let fg = color_to_css(fg_c, "#f0f2ec");
             let bg = color_to_css(bg_c, "#10110f");
-
-            let key = (fg, bg, bold, dim);
-            if cur_style.as_ref() != Some(&key) {
-                flush(&mut rows_html, &mut cur_style, &mut cur_text);
-                cur_style = Some(key);
-            }
-            cur_text.push_str(if sym.is_empty() { " " } else { sym });
-
             let step = UnicodeWidthStr::width(sym).max(1) as u16;
+
+            if let Some(block_css) = block_cell_gradient(sym, &fg, &bg) {
+                flush(&mut rows_html, &mut cur_style, &mut cur_text);
+                rows_html.push_str(&format!(
+                    "<span class=\"cell\" style=\"{block_css}\"> </span>"
+                ));
+            } else if !sym.is_ascii() {
+                flush(&mut rows_html, &mut cur_style, &mut cur_text);
+                let mut css = format!("color:{fg};background:{bg};width:{step}ch;");
+                if bold {
+                    css.push_str("font-weight:700;");
+                }
+                if dim {
+                    css.push_str("opacity:0.65;");
+                }
+                rows_html.push_str(&format!(
+                    "<span class=\"cell\" style=\"{css}\">{}</span>",
+                    escape_html(sym)
+                ));
+            } else {
+                let key = (fg, bg, bold, dim);
+                if cur_style.as_ref() != Some(&key) {
+                    flush(&mut rows_html, &mut cur_style, &mut cur_text);
+                    cur_style = Some(key);
+                }
+                cur_text.push_str(sym);
+            }
+
             x = x.saturating_add(step);
         }
         flush(&mut rows_html, &mut cur_style, &mut cur_text);
@@ -157,20 +212,28 @@ pub fn buffer_to_html(buf: &Buffer, title: &str, subtitle: &str) -> String {
     flex-direction: column;
     font-family: ui-monospace, "JetBrains Mono", "SF Mono", "Fira Code", Menlo, Consolas, "DejaVu Sans Mono", monospace;
     font-size: 13px;
-    line-height: 1.25;
+    line-height: 1.3;
     font-variant-ligatures: none;
     background: #10110f;
   }}
   .row {{
     white-space: pre;
-    height: 1.25em;
-    line-height: 1.25em;
+    height: 1.3em;
+    line-height: 1.3em;
     overflow: hidden;
+    display: flex;
+    align-items: stretch;
   }}
   .row span {{
     display: inline-block;
     height: 100%;
     vertical-align: top;
+    flex-shrink: 0;
+  }}
+  .row span.cell {{
+    width: 1ch;
+    text-align: center;
+    overflow: hidden;
   }}
   .wrap {{
     text-align: center;

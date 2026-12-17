@@ -2,9 +2,9 @@ use crate::model::{CopyKind, Step, StepStatus};
 use crate::ui::app::{App, Focus, HitAction, HitRegion};
 use crate::ui::runner::step_fault_code;
 use crate::ui::text::{
-    draw_box_lip_row, draw_box_top_row, draw_heavy_box_bot_row, draw_heavy_box_top_row,
-    draw_heavy_rule_row, draw_light_rule_row, fill_rect, register_line_hits, render_block_clock,
-    render_scope_wave, truncate_display, LineBuilder,
+    draw_heavy_rule_row, draw_keycap_lip_row, draw_keycap_top_row, draw_light_rule_row,
+    draw_recessed_bot_row, draw_recessed_top_row, fill_rect, register_line_hits,
+    render_block_clock, render_scope_wave, truncate_display, LineBuilder,
 };
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -270,7 +270,15 @@ pub fn render_channels_wide(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         0
     };
-    let reserved_bottom = if oled_mod_h > 0 { oled_mod_h + 1 } else { 0 };
+    let reserved_bottom = if oled_mod_h > 0 {
+        if area.height >= 28 {
+            oled_mod_h + 1
+        } else {
+            oled_mod_h
+        }
+    } else {
+        0
+    };
 
     let vis = app.visible_step_indices();
     let Some(guide) = app.guide.clone() else {
@@ -341,10 +349,11 @@ pub fn render_channels_wide(frame: &mut Frame, app: &mut App, area: Rect) {
             frame.render_widget(Paragraph::new(lb.finish().line), empty_rect);
         }
     } else if list_h >= 3 {
+        // Because row 0 (`▁`) has 7/8th empty top and row 4 (`▀`) has 4/8th empty bottom,
+        // adjacent 5-row cards already enjoy 1.375 rows of crisp vertical breathing room.
         let (card_h, card_gap): (u16, u16) =
             if list_h >= 20 || (list_h >= 12 && vis.len().saturating_mul(5) <= list_h as usize) {
-                let spaced_needed = vis.len().saturating_mul(6).saturating_sub(1);
-                let gap = if spaced_needed <= list_h as usize || list_h >= 25 {
+                let gap = if list_h >= 28 && vis.len().saturating_mul(6) <= list_h as usize + 1 {
                     1
                 } else {
                     0
@@ -409,7 +418,11 @@ pub fn render_channels_wide(frame: &mut Frame, app: &mut App, area: Rect) {
             let border_fg = if tel.is_fault {
                 t.led_err
             } else if selected {
-                t.ink
+                if t.is_light {
+                    t.ink
+                } else {
+                    t.accent
+                }
             } else if hovered {
                 t.ink2
             } else {
@@ -421,12 +434,27 @@ pub fn render_channels_wide(frame: &mut Frame, app: &mut App, area: Rect) {
             } else if selected {
                 t.accent
             } else if step.status == StepStatus::Done {
-                t.ok_ink
+                if t.is_light {
+                    t.ok_ink
+                } else {
+                    t.led_ok
+                }
             } else {
                 t.pad_shadow
             };
 
-            let wall_s = Style::default().fg(border_fg).bg(t.chassis_dark);
+            let shadow_fg = if tel.is_fault {
+                t.err_shadow
+            } else if selected {
+                t.accent_deep
+            } else if step.status == StepStatus::Done {
+                t.ok_shadow
+            } else {
+                t.pad_shadow
+            };
+
+            let left_rim_s = Style::default().fg(border_fg).bg(card_bg);
+            let right_sh_s = Style::default().fg(shadow_fg).bg(t.chassis_dark);
             let card_s = Style::default().bg(card_bg);
 
             let (led_glyph, led_fg) = if tel.is_fault {
@@ -443,8 +471,8 @@ pub fn render_channels_wide(frame: &mut Frame, app: &mut App, area: Rect) {
                 ("● ", t.led_off)
             };
 
-            // Row 0: crisp top frame ┌───┐
-            draw_box_top_row(
+            // Row 0: flush razor-sharp top rim `▁▁▁ `
+            draw_keycap_top_row(
                 frame.buffer_mut(),
                 inner_x,
                 cur_y,
@@ -454,10 +482,10 @@ pub fn render_channels_wide(frame: &mut Frame, app: &mut App, area: Rect) {
             );
 
             if card_h == 5 {
-                // Row 1: │ CH 01                    ● │
+                // Row 1: ▏ CH 01                   ● ▌
                 {
                     let mut lb = LineBuilder::new();
-                    lb.push("│", wall_s);
+                    lb.push("▏", left_rim_s);
                     lb.push(
                         format!(" CH {:02}", step_idx + 1),
                         Style::default()
@@ -467,17 +495,17 @@ pub fn render_channels_wide(frame: &mut Frame, app: &mut App, area: Rect) {
                     );
                     lb.push_pad_to(inner_w.saturating_sub(3), ' ', card_s);
                     lb.push(led_glyph, Style::default().fg(led_fg).bg(card_bg));
-                    lb.push("│", wall_s);
+                    lb.push("▌", right_sh_s);
                     frame.render_widget(
                         Paragraph::new(lb.finish().line),
                         Rect::new(inner_x, cur_y + 1, inner_w, 1),
                     );
                 }
 
-                // Row 2: │ Full readable step title   │
+                // Row 2: ▏ Full readable step title  ▌
                 {
                     let mut lb = LineBuilder::new();
-                    lb.push("│", wall_s);
+                    lb.push("▏", left_rim_s);
                     lb.push(" ", card_s);
                     let title_avail = interior_w.saturating_sub(2) as usize;
                     let title_style = if selected {
@@ -492,14 +520,14 @@ pub fn render_channels_wide(frame: &mut Frame, app: &mut App, area: Rect) {
                     };
                     lb.push(truncate_display(&step.title, title_avail), title_style);
                     lb.push_pad_to(inner_w.saturating_sub(1), ' ', card_s);
-                    lb.push("│", wall_s);
+                    lb.push("▌", right_sh_s);
                     frame.render_widget(
                         Paragraph::new(lb.finish().line),
                         Rect::new(inner_x, cur_y + 2, inner_w, 1),
                     );
                 }
 
-                // Row 3: │ 0/1 run               ▄▄▄  │
+                // Row 3: ▏ 0/1 run               ▄▄▄ ▌
                 render_channel_telemetry_row(
                     frame,
                     t,
@@ -507,13 +535,14 @@ pub fn render_channels_wide(frame: &mut Frame, app: &mut App, area: Rect) {
                     &tel,
                     selected,
                     card_bg,
-                    wall_s,
+                    left_rim_s,
+                    right_sh_s,
                 );
             } else if card_h == 4 {
-                // Compact 4-row framed card: Row 1 = │ 01 Title…  ● │, Row 2 = telemetry
+                // Compact 4-row physical button: Row 1 = ▏ 01 Title…  ● ▌, Row 2 = telemetry
                 {
                     let mut lb = LineBuilder::new();
-                    lb.push("│", wall_s);
+                    lb.push("▏", left_rim_s);
                     lb.push(
                         format!(" {:02} ", step_idx + 1),
                         Style::default()
@@ -535,7 +564,7 @@ pub fn render_channels_wide(frame: &mut Frame, app: &mut App, area: Rect) {
                     lb.push(truncate_display(&step.title, title_avail), title_style);
                     lb.push_pad_to(inner_w.saturating_sub(3), ' ', card_s);
                     lb.push(led_glyph, Style::default().fg(led_fg).bg(card_bg));
-                    lb.push("│", wall_s);
+                    lb.push("▌", right_sh_s);
                     frame.render_widget(
                         Paragraph::new(lb.finish().line),
                         Rect::new(inner_x, cur_y + 1, inner_w, 1),
@@ -549,12 +578,13 @@ pub fn render_channels_wide(frame: &mut Frame, app: &mut App, area: Rect) {
                     &tel,
                     selected,
                     card_bg,
-                    wall_s,
+                    left_rim_s,
+                    right_sh_s,
                 );
             } else {
-                // Ultra-compact 3-row framed card: Row 1 = │ 01 Title…  ● │
+                // Ultra-compact 3-row physical button: Row 1 = ▏ 01 Title…  ● ▌
                 let mut lb = LineBuilder::new();
-                lb.push("│", wall_s);
+                lb.push("▏", left_rim_s);
                 lb.push(
                     format!(" {:02} ", step_idx + 1),
                     Style::default()
@@ -576,20 +606,21 @@ pub fn render_channels_wide(frame: &mut Frame, app: &mut App, area: Rect) {
                 lb.push(truncate_display(&step.title, title_avail), title_style);
                 lb.push_pad_to(inner_w.saturating_sub(3), ' ', card_s);
                 lb.push(led_glyph, Style::default().fg(led_fg).bg(card_bg));
-                lb.push("│", wall_s);
+                lb.push("▌", right_sh_s);
                 frame.render_widget(
                     Paragraph::new(lb.finish().line),
                     Rect::new(inner_x, cur_y + 1, inner_w, 1),
                 );
             }
 
-            // Bottom 3D lip ┕━━━┙
-            draw_box_lip_row(
+            // Bottom 3D extruded keycap skirt + brutalist shadow corner `▀▀▀▘`
+            draw_keycap_lip_row(
                 frame.buffer_mut(),
                 inner_x,
                 cur_y + card_h - 1,
                 inner_w,
                 lip_fg,
+                shadow_fg,
                 t.chassis_dark,
             );
 
@@ -615,7 +646,7 @@ pub fn render_channels_wide(frame: &mut Frame, app: &mut App, area: Rect) {
         }
     }
 
-    // Pinned framed recessed OLED stopwatch + Braille oscilloscope at bottom
+    // Pinned flush-bezel recessed OLED stopwatch + Braille oscilloscope at bottom
     if oled_mod_h > 0 {
         let mod_y = area.y + area.height.saturating_sub(oled_mod_h);
         let mod_rect = Rect::new(inner_x, mod_y, inner_w, oled_mod_h);
@@ -623,6 +654,7 @@ pub fn render_channels_wide(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_channel_telemetry_row(
     frame: &mut Frame,
     t: crate::ui::theme::Theme,
@@ -630,12 +662,13 @@ fn render_channel_telemetry_row(
     tel: &ChannelTelemetry,
     selected: bool,
     card_bg: Color,
-    wall_s: Style,
+    left_rim_s: Style,
+    right_sh_s: Style,
 ) {
     let w = row_rect.width;
     let card_s = Style::default().bg(card_bg);
     let mut lb = LineBuilder::new();
-    lb.push("│", wall_s);
+    lb.push("▏", left_rim_s);
     lb.push(" ", card_s);
 
     let tel_fg = if tel.is_fault {
@@ -652,7 +685,7 @@ fn render_channel_telemetry_row(
         tel_style = tel_style.add_modifier(Modifier::BOLD);
     }
 
-    let meter_w = 5u16; // 3 cells + 1 space + right `│`
+    let meter_w = 5u16; // 3 cells + 1 space + right `▌`
     let lbl_avail = w.saturating_sub(lb.col() + meter_w + 1);
     lb.push(truncate_display(&tel.label, lbl_avail as usize), tel_style);
     lb.push_pad_to(w.saturating_sub(meter_w), ' ', card_s);
@@ -689,7 +722,7 @@ fn render_channel_telemetry_row(
         }
     }
     lb.push(" ", card_s);
-    lb.push("│", wall_s);
+    lb.push("▌", right_sh_s);
     frame.render_widget(Paragraph::new(lb.finish().line), row_rect);
 }
 
@@ -704,8 +737,8 @@ fn render_oled_stopwatch(frame: &mut Frame, app: &App, area: Rect) {
     let oled = Style::default().bg(t.oled_bg);
     let inner_w = area.width.saturating_sub(2);
 
-    // Top heavy bezel ┏━━━┓
-    draw_heavy_box_top_row(
+    // Flush machined top bezel ▗▄▄▄▖
+    draw_recessed_top_row(
         frame.buffer_mut(),
         area.x,
         area.y,
@@ -715,10 +748,10 @@ fn render_oled_stopwatch(frame: &mut Frame, app: &App, area: Rect) {
     );
 
     if area.height == 3 {
-        // Compact 3-row framed mode
+        // Compact 3-row flush recessed mode
         let mid = Rect::new(area.x, area.y + 1, area.width, 1);
         let mut lb = LineBuilder::new();
-        lb.push("┃", bezel_s);
+        lb.push("▐", bezel_s);
         lb.push(
             format!(" {} ", app.elapsed_mm_ss()),
             Style::default()
@@ -751,13 +784,13 @@ fn render_oled_stopwatch(frame: &mut Frame, app: &App, area: Rect) {
                 .bg(t.oled_bg)
                 .add_modifier(Modifier::BOLD),
         );
-        lb.push("┃", bezel_s);
+        lb.push("▌", bezel_s);
         frame.render_widget(Paragraph::new(lb.finish().line), mid);
     } else if area.height >= 7 {
-        // Row 1: ┃ Elapsed              IDLE ┃
+        // Row 1: ▐ Elapsed              IDLE ▌
         {
             let mut lb = LineBuilder::new();
-            lb.push("┃", bezel_s);
+            lb.push("▐", bezel_s);
             lb.push(" Elapsed", Style::default().fg(t.oled_muted).bg(t.oled_bg));
             let st_w = UnicodeWidthStr::width(status_lbl) as u16 + 1;
             lb.push_pad_to(area.width.saturating_sub(st_w + 1), ' ', oled);
@@ -773,28 +806,28 @@ fn render_oled_stopwatch(frame: &mut Frame, app: &App, area: Rect) {
                     .bg(t.oled_bg)
                     .add_modifier(Modifier::BOLD),
             );
-            lb.push("┃", bezel_s);
+            lb.push("▌", bezel_s);
             frame.render_widget(
                 Paragraph::new(lb.finish().line),
                 Rect::new(area.x, area.y + 1, area.width, 1),
             );
         }
 
-        // Rows 2..4: centered 3-row block-art clock inside ┃ ... ┃
+        // Rows 2..4: centered 3-row block-art clock inside ▐ ... ▌
         let clock_rows = render_block_clock(app.elapsed_secs());
         if inner_w >= 19 {
             for (i, row_str) in clock_rows.iter().enumerate() {
                 let row_w = UnicodeWidthStr::width(row_str.as_str()) as u16;
                 let left_pad = inner_w.saturating_sub(row_w) / 2;
                 let mut lb = LineBuilder::new();
-                lb.push("┃", bezel_s);
+                lb.push("▐", bezel_s);
                 lb.push_pad_to(1 + left_pad, ' ', oled);
                 lb.push(
                     row_str.clone(),
                     Style::default().fg(t.oled_ink).bg(t.oled_bg),
                 );
                 lb.push_pad_to(area.width.saturating_sub(1), ' ', oled);
-                lb.push("┃", bezel_s);
+                lb.push("▌", bezel_s);
                 frame.render_widget(
                     Paragraph::new(lb.finish().line),
                     Rect::new(area.x, area.y + 2 + i as u16, area.width, 1),
@@ -804,7 +837,7 @@ fn render_oled_stopwatch(frame: &mut Frame, app: &App, area: Rect) {
             let mmss = app.elapsed_mm_ss();
             for i in 0..3u16 {
                 let mut lb = LineBuilder::new();
-                lb.push("┃", bezel_s);
+                lb.push("▐", bezel_s);
                 if i == 1 {
                     let left_pad = inner_w.saturating_sub(mmss.len() as u16) / 2;
                     lb.push_pad_to(1 + left_pad, ' ', oled);
@@ -817,7 +850,7 @@ fn render_oled_stopwatch(frame: &mut Frame, app: &App, area: Rect) {
                     );
                 }
                 lb.push_pad_to(area.width.saturating_sub(1), ' ', oled);
-                lb.push("┃", bezel_s);
+                lb.push("▌", bezel_s);
                 frame.render_widget(
                     Paragraph::new(lb.finish().line),
                     Rect::new(area.x, area.y + 2 + i, area.width, 1),
@@ -825,7 +858,7 @@ fn render_oled_stopwatch(frame: &mut Frame, app: &App, area: Rect) {
             }
         }
 
-        // Row 5: centered Braille oscilloscope wave inside ┃ ... ┃ with clean padding
+        // Row 5: centered Braille oscilloscope wave inside ▐ ... ▌
         let wave_w = inner_w.saturating_sub(4).max(4) as usize;
         let wave = render_scope_wave(app.tick, active, fault, wave_w);
         let wave_fg = if active || fault {
@@ -835,19 +868,19 @@ fn render_oled_stopwatch(frame: &mut Frame, app: &App, area: Rect) {
         };
         let left_wave_pad = inner_w.saturating_sub(wave_w as u16) / 2;
         let mut wlb = LineBuilder::new();
-        wlb.push("┃", bezel_s);
+        wlb.push("▐", bezel_s);
         wlb.push_pad_to(1 + left_wave_pad, ' ', oled);
         wlb.push(wave, Style::default().fg(wave_fg).bg(t.oled_bg));
         wlb.push_pad_to(area.width.saturating_sub(1), ' ', oled);
-        wlb.push("┃", bezel_s);
+        wlb.push("▌", bezel_s);
         frame.render_widget(
             Paragraph::new(wlb.finish().line),
             Rect::new(area.x, area.y + 5, area.width, 1),
         );
     }
 
-    // Bottom heavy bezel ┗━━━┛
-    draw_heavy_box_bot_row(
+    // Flush machined bottom bezel ▝▀▀▀▘
+    draw_recessed_bot_row(
         frame.buffer_mut(),
         area.x,
         area.y + area.height - 1,
@@ -889,14 +922,14 @@ pub fn render_channels_narrow(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 
     // Row 0: dynamically compute start_pos <= vis_pos so active tab is ALWAYS visible
-    // Use 8-char short label budget so all 4 demo channels fit cleanly at 72 cols.
+    // Use 7-char short label budget so all 4 demo channels with 3D shadows fit cleanly at 72 cols.
     let chips: Vec<(usize, String, u16)> = vis
         .iter()
         .map(|&step_idx| {
             let step = &guide.steps[step_idx];
-            let short = truncate_display(&step.title, 8);
+            let short = truncate_display(&step.title, 7);
             let txt = format!(" {:02} {short} ", step_idx + 1);
-            let w = UnicodeWidthStr::width(txt.as_str()) as u16 + 2; // + "● "
+            let w = UnicodeWidthStr::width(txt.as_str()) as u16 + 3; // + "● " + "▌"
             (step_idx, txt, w)
         })
         .collect();
@@ -949,6 +982,13 @@ pub fn render_channels_narrow(frame: &mut Frame, app: &mut App, area: Rect) {
         let fault = step_fault_code(step, app.step_outputs.get(&step.id)).is_some();
         let chip_bg = if sel { t.accent } else { t.pad };
         let chip_fg = if sel { t.accent_fg } else { t.ink2 };
+        let sh_fg = if sel {
+            t.accent_deep
+        } else if fault {
+            t.err_shadow
+        } else {
+            t.pad_shadow
+        };
         let (dot_glyph, dot_fg) = if fault {
             (
                 "● ",
@@ -981,6 +1021,11 @@ pub fn render_channels_narrow(frame: &mut Frame, app: &mut App, area: Rect) {
         lb.push_hit(
             dot_glyph,
             Style::default().fg(dot_fg).bg(chip_bg),
+            HitAction::SelectStep(*step_idx),
+        );
+        lb.push_hit(
+            "▌",
+            Style::default().fg(sh_fg).bg(t.chassis_dark),
             HitAction::SelectStep(*step_idx),
         );
         lb.push(" ", base_bg);
