@@ -20,13 +20,15 @@
 | --- | --- | --- | --- |
 | `id` | `string` | No | Auto-assigned `step-1`, `step-2`, ... if omitted |
 | `title` | `string` | Yes | Concise imperative title (<= 7 words) |
+| `short` | `string` | No | 1–2 word channel name engraved on the patchbay strip (e.g. `"OAUTH APP"`); defaults to `title` |
 | `action` | `string` | No | 1–2 short sentences of exact action |
 | `urls` | `UrlItem[]` | No | Accepts `"https://..."` strings OR `{ "label"?: string, "url": string }` |
 | `path` | `string[] \| string` | No | Accepts `["A", "B", "C"]` OR `"A > B > C"` / `"A › B › C"` / `"A -> B -> C"` |
 | `fields` | `FieldItem[]` | No | `[{ "label": "Callback URL", "value": "http://..." }]` (2-col press-to-latch copy pads; > 64 chars or multi-line span full width) |
-| `items` | `CopyItem[]` | No | `[{ "kind": "command\|query\|code\|text\|env", "label"?: string, "content": string }]` (commands run asynchronously via `x`/`▶ Run`; clicking code well safely copies) |
-| `verify` | `string` | No | Shell command run asynchronously via `v` / `v Verify`; exit `0` marks step done; non-zero lights Fault LED and enables `f` auto-diagnosis |
+| `items` | `CopyItem[]` | No | `[{ "kind": "command\|query\|code\|text\|env", "label"?: string, "content": string }]` (commands run asynchronously via `x`/`▶ RUN`; clicking code well safely copies) |
+| `verify` | `string` | No | Shell command run asynchronously via `v` / `◆ VERIFY [V]`; exit `0` marks step done; non-zero lights the Fault LED (until the verify passes) and enables `f` / `[F] AUTO-PATCH` diagnosis |
 | `inputs` | `InputField[]` | No | `[{ "key": string, "label"?: string, "placeholder"?: string, "value"?: string, "secret"?: bool }]` (masked in TUI & `ConfirmHandoff`; redacted with `--redact-secrets`) |
+| `target` | `string` | No | File the agent writes this step's `inputs` to (e.g. `".env.local"`); labels the `[S] STAGE … TO OLED` key and the `CONFIRM WRITE TO …` tray |
 | `expect` | `string` | No | Concrete observable check confirming step succeeded |
 | `caution` | `string` | No | Recessed OLED warning bar for non-obvious pitfalls |
 | `status` | `string` | No | `pending` (default) \| `active` \| `done` \| `skipped` \| `blocked` |

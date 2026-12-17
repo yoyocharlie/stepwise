@@ -66,6 +66,9 @@ pub struct Step {
     #[serde(default)]
     pub id: String,
     pub title: String,
+    /// Optional short channel label (e.g. "OAUTH APP") shown on the patchbay strip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
     #[serde(
@@ -86,6 +89,9 @@ pub struct Step {
     pub items: Vec<CopyItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<InputField>,
+    /// Where the agent will write this step's captured inputs (e.g. ".env.local").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -117,6 +123,7 @@ pub struct CommandResult {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct StepPatch {
     pub title: Option<String>,
+    pub short: Option<String>,
     pub action: Option<String>,
     #[serde(default, deserialize_with = "deserialize_opt_urls")]
     pub urls: Option<Vec<UrlItem>>,
@@ -125,6 +132,7 @@ pub struct StepPatch {
     pub fields: Option<Vec<FieldItem>>,
     pub items: Option<Vec<CopyItem>>,
     pub inputs: Option<Vec<InputField>>,
+    pub target: Option<String>,
     pub expect: Option<String>,
     pub verify: Option<String>,
     pub caution: Option<String>,
@@ -138,6 +146,9 @@ impl StepPatch {
         let mut names = Vec::new();
         if self.title.is_some() {
             names.push("title");
+        }
+        if self.short.is_some() {
+            names.push("short");
         }
         if self.action.is_some() {
             names.push("action");
@@ -156,6 +167,9 @@ impl StepPatch {
         }
         if self.inputs.is_some() {
             names.push("inputs");
+        }
+        if self.target.is_some() {
+            names.push("target");
         }
         if self.expect.is_some() {
             names.push("expect");
@@ -438,9 +452,27 @@ pub struct HandoffEvent {
 }
 
 impl Step {
+    /// Uppercase patchbay label: the explicit `short` label, else the title.
+    pub fn channel_label(&self) -> String {
+        let raw = self
+            .short
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.title.trim());
+        raw.to_uppercase()
+    }
+
     pub fn apply_patch(&mut self, patch: StepPatch) {
         if let Some(title) = patch.title {
             self.title = title;
+        }
+        if let Some(short) = patch.short {
+            self.short = if short.trim().is_empty() {
+                None
+            } else {
+                Some(short)
+            };
         }
         if let Some(action) = patch.action {
             self.action = if action.trim().is_empty() {
@@ -463,6 +495,13 @@ impl Step {
         }
         if let Some(inputs) = patch.inputs {
             self.inputs = inputs;
+        }
+        if let Some(target) = patch.target {
+            self.target = if target.trim().is_empty() {
+                None
+            } else {
+                Some(target)
+            };
         }
         if let Some(expect) = patch.expect {
             self.expect = if expect.trim().is_empty() {

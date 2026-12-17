@@ -325,12 +325,12 @@ fn generate_visual_snapshots() {
         ));
         let buf = draw_to_buffer(&mut app, 120, 36);
         let txt = buffer_text(&buf);
-        assert!(txt.contains("stepwise"));
-        assert!(txt.contains("1/3 copied"));
-        assert!(txt.contains("Application name"));
-        assert!(txt.contains("Homepage URL"));
-        assert!(txt.contains("Authorization callback URL"));
-        assert!(txt.contains("Expected"));
+        assert!(txt.contains("STEPWISE"));
+        assert!(txt.contains("1/3 CPY"));
+        assert!(txt.contains("APP NAME"));
+        assert!(txt.contains("HOMEPAGE"));
+        assert!(txt.contains("CALLBACK"));
+        assert!(txt.contains("CAUTION //"));
         outputs.push((
             "01_chalk_coop_ch1.html",
             "01 — Field Chalk · CO-OP · CH 01",
@@ -361,7 +361,7 @@ fn generate_visual_snapshots() {
 
         let buf = draw_to_buffer(&mut app, 120, 36);
         let txt = buffer_text(&buf);
-        assert!(txt.contains("Confirm handoff to Claude"));
+        assert!(txt.contains("CONFIRM WRITE TO .env.local"));
         assert!(txt.contains("Ov23liK8mP9qXz4r2T1v"));
         assert!(!txt.contains("ghs_superSecretToken9876"));
         assert!(txt.contains("••••••••••••"));
@@ -377,7 +377,7 @@ fn generate_visual_snapshots() {
         ));
     }
 
-    // 3. 03_chalk_coop_ch3_fault.html (120x36, Field Chalk, CO-OP, CH 03 Fault LED + OLED fault + Ask Claude to fix)
+    // 3. 03_chalk_coop_ch3_fault.html (120x36, Field Chalk, CO-OP, CH 03 Fault LED + OLED fault + [F] AUTO-PATCH)
     {
         let (store, dir) = temp_snapshot_store("03");
         temp_dirs.push(dir);
@@ -412,13 +412,13 @@ fn generate_visual_snapshots() {
 
         let buf = draw_to_buffer(&mut app, 120, 36);
         let txt = buffer_text(&buf);
-        assert!(txt.contains("FAULT"));
-        assert!(txt.contains("Ask Claude to fix"));
+        assert!(txt.contains("FAULT E01"));
+        assert!(txt.contains("[F] AUTO-PATCH"));
         assert!(txt.contains("auth_sessions"));
         outputs.push((
             "03_chalk_coop_ch3_fault.html",
             "03 — Field Chalk · CO-OP · CH 03 Fault Telemetry",
-            "120×36 · Failing verify lights Fault LED, OLED fault card & Ask Claude to fix",
+            "120×36 · Failing verify lights Fault LED, OLED fault card & [F] AUTO-PATCH",
             buffer_to_html(
                 &buf,
                 "03 — Field Chalk · CO-OP · CH 03 Fault Telemetry",
@@ -439,8 +439,8 @@ fn generate_visual_snapshots() {
         app.started_at = Instant::now() - Duration::from_secs(94);
         let buf = draw_to_buffer(&mut app, 120, 36);
         let txt = buffer_text(&buf);
-        assert!(txt.contains("Carbon"));
-        assert!(txt.contains("Register a new GitHub OAuth App"));
+        assert!(txt.contains("SYNTH CARBON"));
+        assert!(txt.contains("Register GitHub OAuth Application"));
         outputs.push((
             "04_carbon_coop_ch1.html",
             "04 — Synth Carbon · CO-OP · CH 01",
@@ -475,9 +475,9 @@ fn generate_visual_snapshots() {
         app.started_at = Instant::now() - Duration::from_secs(182);
         let buf = draw_to_buffer(&mut app, 120, 36);
         let txt = buffer_text(&buf);
-        assert!(txt.contains("Phosphor"));
+        assert!(txt.contains("RADAR PHOSPHOR"));
         assert!(txt.contains("Switch callback URLs to port 3001"));
-        assert!(txt.contains("Shift+Tab  Split"));
+        assert!(txt.contains("[⇧TAB] SPLIT"));
         outputs.push((
             "05_phosphor_oled_full.html",
             "05 — Radar Phosphor · Full OLED",
@@ -502,8 +502,8 @@ fn generate_visual_snapshots() {
         app.started_at = Instant::now() - Duration::from_secs(65);
         let buf = draw_to_buffer(&mut app, 72, 26);
         let txt = buffer_text(&buf);
-        assert!(txt.contains("Open OLED"));
-        assert!(txt.contains("Register a new GitHub OAuth App"));
+        assert!(txt.contains("[TAB] OPEN OLED"));
+        assert!(txt.contains("Register GitHub OAuth"));
         outputs.push((
             "06_chalk_deck_narrow.html",
             "06 — Field Chalk · Narrow DECK Mode",
@@ -523,8 +523,8 @@ fn generate_visual_snapshots() {
         let mut app = App::new(store, None, Some(ThemeMode::Chalk));
         let buf = draw_to_buffer(&mut app, 110, 32);
         let txt = buffer_text(&buf);
-        assert!(txt.contains("Standby"));
-        assert!(txt.contains("Load demo guide"));
+        assert!(txt.contains("STANDBY"));
+        assert!(txt.contains("[D] LOAD DEMO GUIDE"));
         outputs.push((
             "07_chalk_empty_standby.html",
             "07 — Field Chalk · Empty Standby",
@@ -614,18 +614,18 @@ fn generate_visual_snapshots() {
         app.started_at = Instant::now() - Duration::from_secs(15); // 00:15
         let buf = draw_to_buffer(&mut app, 170, 46);
         let txt = buffer_text(&buf);
-        assert!(txt.contains("◆ stepwise"));
-        assert!(txt.contains("Init Git repo & push to GitHub"));
+        assert!(txt.contains("STEPWISE"));
+        assert!(txt.contains("INIT GIT REPO & PUSH TO GITHUB"));
         assert!(txt.contains("CH 01"));
         assert!(txt.contains("Initialize local git repo"));
-        assert!(txt.contains("Init repo"));
-        assert!(txt.contains("Verify"));
-        assert!(txt.contains("Expected"));
-        assert!(txt.contains("Phosphor"));
+        assert!(txt.contains("INIT REPO"));
+        assert!(txt.contains("VERIFY UNIT"));
+        assert!(txt.contains("EXPECT //"));
+        assert!(txt.contains("RADAR PHOSPHOR"));
         outputs.push((
             "08_phosphor_widescreen_git.html",
             "08 — Radar Phosphor · Widescreen Real-World Git Guide",
-            "170×46 · 34-col Patchbay, 112-col capped framed Deck cards, high-contrast Radar Phosphor",
+            "170×46 · 30-col Patchbay, eighth-block framed Deck pads, high-contrast Radar Phosphor",
             buffer_to_html(
                 &buf,
                 "08 — Radar Phosphor · Widescreen Real-World Git Guide",

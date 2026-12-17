@@ -5,11 +5,58 @@ use crate::ui::deck::render_deck;
 use crate::ui::modals::render_modal;
 use crate::ui::oled::{render_oled_panel, render_oled_ticker};
 use crate::ui::text::fill_rect;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
+
+/// Width of the patchbay channel strip (the prototype's fixed 230px column
+/// is ~30 cells at its 7.8px cell width).
+pub fn strip_width(total_w: u16) -> u16 {
+    if total_w >= 120 {
+        30
+    } else if total_w >= 96 {
+        26
+    } else {
+        24
+    }
+}
+
+/// Height of the top plate: three rows give the mode keys their machined
+/// hairline frame; short terminals fall back to a single row.
+pub fn top_plate_height(total_h: u16) -> u16 {
+    if total_h >= 22 {
+        3
+    } else {
+        1
+    }
+}
+
+/// CO-OP split: the prototype stacks the deck (flex 1.08) over the OLED
+/// (flex 0.92). Returns the deck height for a given right-column height.
+pub fn coop_deck_height(right_h: u16, confirm_open: bool, is_short: bool) -> u16 {
+    let total = right_h as u32;
+    let mut oled_h = if is_short {
+        ((total * 44) / 100).clamp(6, 10) as u16
+    } else {
+        // Measured in the prototype at 650px: deck 327px over OLED 257px.
+        (total - (total * 56 + 50) / 100) as u16
+    };
+    oled_h = oled_h.max(6);
+    if confirm_open {
+        oled_h = oled_h.max(12);
+    }
+    let max_oled = right_h.saturating_sub(5).max(4);
+    oled_h = oled_h.min(max_oled);
+    right_h.saturating_sub(oled_h)
+}
+
+fn rect_rows(area: Rect, y_off: u16, h: u16) -> Rect {
+    let y = area.y + y_off.min(area.height);
+    let h = h.min(area.height.saturating_sub(y_off));
+    Rect::new(area.x, y, area.width, h)
+}
 
 pub fn render(frame: &mut Frame, app: &mut App) {
     app.hits.clear();
@@ -21,7 +68,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     if area.width < 24 || area.height < 10 {
         fill_rect(frame.buffer_mut(), area, t.chassis);
         let msg = Paragraph::new(Span::styled(
-            "Terminal too small",
+            "TERMINAL TOO SMALL",
             Style::default().fg(t.ink).bg(t.chassis),
         ));
         frame.render_widget(msg, area);
@@ -31,25 +78,14 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     // Full-frame anodized faceplate fill
     fill_rect(frame.buffer_mut(), area, t.chassis);
 
-    let top_h: u16 = if area.height >= 38 {
-        4
-    } else if area.height >= 28 {
-        3
-    } else {
-        2
-    };
-    let outer = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(top_h),
-            Constraint::Min(4),
-            Constraint::Length(2),
-        ])
-        .split(area);
+    let top_h = top_plate_height(area.height);
+    let foot_h: u16 = 2;
+    let top = rect_rows(area, 0, top_h);
+    let body = rect_rows(area, top_h, area.height.saturating_sub(top_h + foot_h));
+    let foot = rect_rows(area, area.height.saturating_sub(foot_h), foot_h);
 
-    render_top_plate(frame, app, outer[0]);
+    render_top_plate(frame, app, top);
 
-    let body = outer[1];
     if app.guide.is_none() {
         app.channels_rect = Rect::default();
         app.oled_rect = Rect::default();
@@ -63,85 +99,52 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             app.channels_rect = Rect::default();
             body
         } else if !is_narrow {
-            let strip_w: u16 = if area.width >= 140 {
-                34
-            } else if area.width >= 112 {
-                30
-            } else if area.width >= 92 {
-                26
-            } else {
-                24
-            };
-            let cols = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints([Constraint::Length(strip_w), Constraint::Min(20)])
-                .split(body);
-            app.channels_rect = cols[0];
-            render_channels_wide(frame, app, cols[0]);
-            cols[1]
+            let strip_w = strip_width(area.width).min(body.width.saturating_sub(20));
+            let strip = Rect::new(body.x, body.y, strip_w, body.height);
+            let right = Rect::new(
+                body.x + strip_w,
+                body.y,
+                body.width.saturating_sub(strip_w),
+                body.height,
+            );
+            app.channels_rect = strip;
+            render_channels_wide(frame, app, strip);
+            right
         } else {
-            let rows = Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([Constraint::Length(3), Constraint::Min(4)])
-                .split(body);
-            app.channels_rect = rows[0];
-            render_channels_narrow(frame, app, rows[0]);
-            rows[1]
+            let rack_h = 3.min(body.height.saturating_sub(4));
+            let rack = rect_rows(body, 0, rack_h);
+            app.channels_rect = rack;
+            render_channels_narrow(frame, app, rack);
+            rect_rows(body, rack_h, body.height.saturating_sub(rack_h))
         };
 
-        let confirm_full_oled =
-            matches!(app.mode, Mode::ConfirmHandoff(_)) && right_area.height < 12;
+        let confirm_open = matches!(app.mode, Mode::ConfirmHandoff(_));
+        let confirm_full_oled = confirm_open && right_area.height < 16;
 
-        if confirm_full_oled {
+        if confirm_full_oled || app.hw_mode == HwMode::Oled {
             app.deck_rect = Rect::default();
             app.oled_rect = right_area;
             render_oled_panel(frame, app, right_area);
+        } else if app.hw_mode == HwMode::Deck {
+            let ticker_h = 1.min(right_area.height);
+            let deck = rect_rows(right_area, 0, right_area.height.saturating_sub(ticker_h));
+            let ticker = rect_rows(right_area, deck.height, ticker_h);
+            app.deck_rect = deck;
+            app.oled_rect = ticker;
+            render_deck(frame, app, deck, is_narrow);
+            render_oled_ticker(frame, app, ticker);
         } else {
-            match app.hw_mode {
-                HwMode::Deck => {
-                    let split = Layout::default()
-                        .direction(Direction::Vertical)
-                        .constraints([Constraint::Min(3), Constraint::Length(2)])
-                        .split(right_area);
-                    app.deck_rect = split[0];
-                    app.oled_rect = split[1];
-                    render_deck(frame, app, split[0], is_narrow);
-                    render_oled_ticker(frame, app, split[1]);
-                }
-                HwMode::Coop => {
-                    let confirm_open = matches!(app.mode, Mode::ConfirmHandoff(_));
-                    let mut oled_h = if is_short {
-                        ((right_area.height as u32 * 38) / 100).clamp(6, 9) as u16
-                    } else {
-                        ((right_area.height as u32 * 28) / 100).clamp(8, 13) as u16
-                    };
-                    if confirm_open {
-                        oled_h = oled_h
-                            .max(11)
-                            .min(right_area.height.saturating_sub(5).max(5));
-                    }
-                    let max_oled = right_area.height.saturating_sub(4).max(4);
-                    oled_h = oled_h.min(max_oled);
-
-                    let split = Layout::default()
-                        .direction(Direction::Vertical)
-                        .constraints([Constraint::Min(4), Constraint::Length(oled_h)])
-                        .split(right_area);
-                    app.deck_rect = split[0];
-                    app.oled_rect = split[1];
-                    render_deck(frame, app, split[0], is_narrow);
-                    render_oled_panel(frame, app, split[1]);
-                }
-                HwMode::Oled => {
-                    app.deck_rect = Rect::default();
-                    app.oled_rect = right_area;
-                    render_oled_panel(frame, app, right_area);
-                }
-            }
+            let deck_h = coop_deck_height(right_area.height, confirm_open, is_short);
+            let deck = rect_rows(right_area, 0, deck_h);
+            let oled = rect_rows(right_area, deck_h, right_area.height.saturating_sub(deck_h));
+            app.deck_rect = deck;
+            app.oled_rect = oled;
+            render_deck(frame, app, deck, is_narrow);
+            render_oled_panel(frame, app, oled);
         }
     }
 
-    render_footplate(frame, app, outer[2]);
+    render_footplate(frame, app, foot);
     render_modal(frame, app, area);
 }
 
@@ -226,10 +229,13 @@ mod tests {
                 app.hw_mode = hw;
                 for (w, h) in sizes {
                     let txt = draw_text(&mut app, w, h);
-                    if w >= 24 && h >= 10 {
-                        assert!(txt.contains("stepwise"), "missing brand at {w}x{h}");
+                    if w >= 44 && h >= 10 {
+                        assert!(txt.contains("STEPWISE"), "missing brand at {w}x{h}");
+                    } else if w >= 24 && h >= 10 {
+                        // Narrow plates keep only the brand stamp so the mode switch fits.
+                        assert!(txt.contains('◢'), "missing brand stamp at {w}x{h}");
                     } else {
-                        assert!(txt.contains("Terminal too small"));
+                        assert!(txt.contains("TERMINAL TOO SMALL"));
                     }
                 }
             }
@@ -241,18 +247,18 @@ mod tests {
     #[test]
     fn ch01_copy_pads_update_channel_telemetry_meter() {
         let (mut app, dir) = make_test_app("ch01-copy", None);
+        // The demo boots with the HOMEPAGE pad already copied, mirroring the hardware reference.
         let initial = draw_text(&mut app, 120, 36);
-        assert!(initial.contains("0/3 copied"));
+        assert!(initial.contains("1/3 CPY"));
 
         // Pads 2, 3, 4 on CH 01 are the three field copy pads
         app.handle_event(Event::Key(KeyEvent::from(KeyCode::Char('2'))));
         let after1 = draw_text(&mut app, 120, 36);
-        assert!(after1.contains("1/3 copied"));
+        assert!(after1.contains("2/3 CPY"));
 
-        app.handle_event(Event::Key(KeyEvent::from(KeyCode::Char('3'))));
         app.handle_event(Event::Key(KeyEvent::from(KeyCode::Char('4'))));
         let after3 = draw_text(&mut app, 120, 36);
-        assert!(after3.contains("3/3 copied"));
+        assert!(after3.contains("3/3 CPY"));
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -260,6 +266,7 @@ mod tests {
     #[test]
     fn ch02_secret_input_capture_and_masked_confirm_handoff() {
         let (mut app, dir) = make_test_app("ch02-confirm", None);
+        app.guide.as_mut().unwrap().steps[1].inputs[0].value = None;
         // Move to CH 02
         app.handle_event(Event::Key(KeyEvent::from(KeyCode::Char('j'))));
         assert_eq!(app.selected_step, 1);
@@ -291,7 +298,7 @@ mod tests {
         assert!(matches!(app.mode, Mode::ConfirmHandoff(_)));
 
         let confirm_screen = draw_text(&mut app, 120, 36);
-        assert!(confirm_screen.contains("Confirm handoff to Claude"));
+        assert!(confirm_screen.contains("CONFIRM WRITE TO .env.local"));
         assert!(confirm_screen.contains("Ov23liClientId99"));
         assert!(!confirm_screen.contains("ghs_topSecretValue42"));
         assert!(confirm_screen.contains("••••••••••••"));
@@ -366,8 +373,8 @@ mod tests {
             .any(|m| m.role == OledRole::Fault));
 
         let fault_view = draw_text(&mut app, 120, 36);
-        assert!(fault_view.contains("FAULT"));
-        assert!(fault_view.contains("Ask Claude to fix"));
+        assert!(fault_view.contains("FAULT E01"));
+        assert!(fault_view.contains("[F] AUTO-PATCH"));
 
         // Press f -> sends diagnostic handoff & sets awaiting_agent_since
         app.handle_event(Event::Key(KeyEvent::from(KeyCode::Char('f'))));
@@ -379,7 +386,7 @@ mod tests {
             .handoff
             .as_ref()
             .and_then(|h| h.message.as_deref())
-            .is_some_and(|m| m.contains("Diagnose step 03")));
+            .is_some_and(|m| m.contains("DIAGNOSE CH 03")));
 
         // External Claude mutations: reply + update verify + insert a step BEFORE verify-db-schema
         exec_reply(
@@ -542,6 +549,7 @@ mod tests {
         assert_eq!(app.selected_step, 2);
 
         // One-click exit from InsertInput saves value AND executes clicked hit
+        app.guide.as_mut().unwrap().steps[1].inputs[0].value = None;
         app.selected_step = 1;
         let _ = draw_text(&mut app, 120, 36);
         app.handle_event(Event::Key(KeyEvent::from(KeyCode::Char('i'))));
@@ -611,12 +619,12 @@ mod tests {
 
         // Short terminal (100x14 -> right_area.height = 10 < 12): OLED takes full right_area
         let short_txt = draw_text(&mut app, 100, 14);
-        assert!(short_txt.contains("Confirm handoff to Claude"));
+        assert!(short_txt.contains("CONFIRM WRITE TO .env.local"));
         assert!(short_txt.contains("cid-123"));
-        assert!(short_txt.contains("1 empty input remaining"));
-        assert!(short_txt.contains("a  Commit"));
-        assert!(short_txt.contains("d  Cancel"));
-        assert!(short_txt.contains("i  Edit missing"));
+        assert!(short_txt.contains("1 EMPTY INPUT REMAINING"));
+        assert!(short_txt.contains("[A] COMMIT"));
+        assert!(short_txt.contains("[D] ABORT"));
+        assert!(short_txt.contains("[I] EDIT MISSING"));
         assert_eq!(app.deck_rect, Rect::default());
 
         // Clicking DECK mode switch cancels ConfirmHandoff AND switches to DECK (no focus trap!)
@@ -727,7 +735,7 @@ mod tests {
             .handoff
             .as_ref()
             .and_then(|h| h.message.as_deref())
-            .is_some_and(|m| m.contains("exit 2")));
+            .is_some_and(|m| m.contains("EXIT 2")));
 
         // 5. Subsequent passing command clears the fault!
         exit_code.store(0, Ordering::Relaxed);
@@ -878,14 +886,73 @@ mod tests {
         app.guide.as_mut().unwrap().steps.clear();
         let zero_txt = draw_text(&mut app, 100, 28);
         assert!(zero_txt.contains("0/0"));
-        assert!(zero_txt.contains("No steps in this guide yet"));
+        assert!(zero_txt.contains("NO STEPS ON THIS UNIT YET"));
 
         // Empty standby at narrow/tiny sizes never panics
         app.guide = None;
         for (w, h) in [(24, 10), (30, 12), (40, 14), (72, 22), (110, 32)] {
             let txt = draw_text(&mut app, w, h);
-            assert!(txt.contains("Standby"), "missing standby at {w}x{h}");
+            assert!(txt.contains("STANDBY"), "missing standby at {w}x{h}");
         }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hardware_voice_toasts_keep_values_and_diagnose_echo_is_terse() {
+        let runner = CommandRunner::with_executor(Arc::new(|cmd, _, _, _| {
+            (
+                CommandResult {
+                    command: cmd.to_string(),
+                    exit_code: 1,
+                    stdout: String::new(),
+                    stderr: "ERROR: relation \"auth_sessions\" does not exist".to_string(),
+                    duration_ms: 3,
+                    ran_at: utc_now_iso(),
+                },
+                false,
+            )
+        }));
+        let (mut app, dir) = make_test_app("hw-voice", Some(runner));
+
+        // Storing the last key on CH 02 names the staged target exactly as the guide wrote it.
+        app.selected_step = 1;
+        app.handle_event(Event::Key(KeyEvent::from(KeyCode::Char('i'))));
+        app.handle_event(Event::Key(KeyEvent::from(KeyCode::Tab)));
+        app.handle_event(Event::Paste("ghs_secret".to_string()));
+        app.handle_event(Event::Key(KeyEvent::from(KeyCode::Enter)));
+        assert_eq!(
+            app.active_toast().map(|(m, _)| m),
+            Some("KEYS LOADED — PRESS [S] TO COMMIT .env.local")
+        );
+        let txt = draw_text(&mut app, 169, 35);
+        assert!(txt.contains("PRESS [S] TO COMMIT .env.local"));
+        assert!(txt.contains("[S] STAGE .env.local TO OLED"));
+
+        // Claude gets the full diagnostics; the OLED log echoes the terse hardware line.
+        app.selected_step = 2;
+        app.handle_event(Event::Key(KeyEvent::from(KeyCode::Char('v'))));
+        drain_until_idle(&mut app);
+        app.handle_event(Event::Key(KeyEvent::from(KeyCode::Char('f'))));
+        let g = app.guide.as_ref().unwrap();
+        let handoff_msg = g
+            .handoff
+            .as_ref()
+            .and_then(|h| h.message.clone())
+            .unwrap_or_default();
+        assert!(handoff_msg
+            .starts_with("DIAGNOSE CH 03 (Verify Toolchain & auth_sessions Schema) EXIT 1"));
+        assert!(handoff_msg.contains("does not exist"));
+        assert!(g
+            .messages
+            .iter()
+            .any(|m| m.role == OledRole::User && m.text == "DIAGNOSE CH 03 EXIT 1"));
+
+        // A scrolled patchbay keeps its engraved label clear of the scroll indicator.
+        let narrow = draw_text(&mut app, 80, 24);
+        assert!(narrow.contains("PATCHBAY"));
+        assert!(narrow.contains('▼') || narrow.contains('▲'));
+        assert!(!narrow.contains("CHANNEL▼") && !narrow.contains("CHANNEL▲"));
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -895,50 +962,36 @@ mod tests {
         let (mut app, dir) = make_test_app("responsive-widths", None);
         app.hw_mode = HwMode::Coop;
 
-        for (w, h, expected_strip_w, expect_full_5row) in [
-            (180u16, 52u16, 34u16, true),
-            (140, 40, 34, true),
-            (120, 36, 30, true),
-            (112, 36, 30, true),
-            (100, 36, 26, true),
-            (92, 30, 26, false),
-            (84, 36, 24, true),
-            (78, 28, 24, false),
+        for (w, h, expected_strip_w) in [
+            (216u16, 53u16, 30u16),
+            (180, 52, 30),
+            (140, 40, 30),
+            (120, 36, 30),
+            (112, 36, 26),
+            (100, 36, 26),
+            (92, 30, 24),
+            (84, 36, 24),
+            (78, 28, 24),
         ] {
             let txt = draw_text(&mut app, w, h);
             assert_eq!(
                 app.channels_rect.width, expected_strip_w,
                 "unexpected patchbay width at {w}x{h}"
             );
-            assert!(txt.contains("◆ stepwise"), "missing ◆ stepwise at {w}x{h}");
-            if expect_full_5row {
-                assert!(txt.contains("CH 01"), "missing physical CH 01 at {w}x{h}");
+            assert!(txt.contains("STEPWISE"), "missing STEPWISE logo at {w}x{h}");
+            assert!(txt.contains("CH 01"), "missing physical CH 01 at {w}x{h}");
+            // Hardware pads are framed with eighth-block hairlines and a key shadow...
+            for glyph in ['▔', '▁', '▏', '▕', '▂'] {
+                assert!(
+                    txt.contains(glyph),
+                    "missing hairline/shadow glyph {glyph:?} at {w}x{h}"
+                );
             }
-            assert!(txt.contains('┌'), "missing seamless top box rim at {w}x{h}");
-            assert!(
-                txt.contains('│'),
-                "missing seamless side box wall at {w}x{h}"
-            );
-            assert!(
-                txt.contains('┕'),
-                "missing seamless thick bottom lip corner at {w}x{h}"
-            );
-            assert!(
-                txt.contains('━'),
-                "missing seamless thick bottom lip bar at {w}x{h}"
-            );
-            assert!(
-                txt.contains('┏'),
-                "missing recessed stopwatch heavy bezel at {w}x{h}"
-            );
-            assert!(
-                txt.contains('┗'),
-                "missing recessed stopwatch bottom bezel at {w}x{h}"
-            );
-            for forbidden in ['▁', '▏', '▘', '▗', '▖', '▝'] {
+            // ...never with box-drawing frames.
+            for forbidden in ['┌', '┐', '└', '┘', '┏', '┗', '━', '│', '┕'] {
                 assert!(
                     !txt.contains(forbidden),
-                    "unexpected block/quadrant border glyph {forbidden:?} at {w}x{h}"
+                    "unexpected box-drawing glyph {forbidden:?} at {w}x{h}"
                 );
             }
         }

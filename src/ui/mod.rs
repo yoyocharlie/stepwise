@@ -2,6 +2,7 @@ pub mod app;
 pub mod channels;
 pub mod chrome;
 pub mod deck;
+pub mod hw;
 pub mod modals;
 pub mod oled;
 pub mod render;

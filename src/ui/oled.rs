@@ -1,17 +1,14 @@
 use crate::model::{Guide, OledMessage, OledRole};
 use crate::ui::app::{App, HitAction, HitRegion, HwMode, Mode, PendingHandoff};
+use crate::ui::hw::{bg, bold, fg_bg, hrun, mix, put_str, text_w, TOP_HAIRLINE};
 use crate::ui::text::{
-    draw_heavy_rule_row, draw_light_rule_row, fill_rect, register_line_hits,
-    render_input_with_cursor, truncate_display, wrap_text, LineBuilder, VirtualLine,
+    fill_rect, register_line_hits, render_input_with_cursor, truncate_display, wrap_text,
+    LineBuilder, VirtualLine,
 };
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
-use ratatui::text::Line;
-use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
+use ratatui::style::Color;
+use ratatui::widgets::{Scrollbar, ScrollbarOrientation, ScrollbarState};
 use ratatui::Frame;
-use std::path::Path;
-use unicode_width::UnicodeWidthStr;
-
 /// Builds the non-mutating OLED message stream for display with zero duplicates.
 /// Hydrates `guide.summary` once when present and not already represented, plus legacy
 /// `agent_note`, failed `last_output`, and `handoff` for guides without `messages`.
@@ -167,97 +164,71 @@ pub fn build_view_messages(guide: &Guide) -> Vec<OledMessage> {
     out
 }
 
-fn shorten_cwd(cwd: &str) -> String {
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.is_empty() && cwd.starts_with(&home) {
-            let rel = cwd.strip_prefix(&home).unwrap_or("");
-            if rel.is_empty() {
-                return "~".to_string();
-            }
-            let pretty = format!("~{rel}");
-            if UnicodeWidthStr::width(pretty.as_str()) <= 24 {
-                return pretty;
-            }
-        }
+/// Wraps `text` so that its first line leaves room for a `lead_w`-wide inline prefix and the
+/// following lines flow back to the left edge (like inline text after a bold label).
+fn wrap_with_lead(text: &str, lead_w: usize, max_width: usize) -> Vec<String> {
+    if lead_w == 0 || lead_w + 4 >= max_width {
+        let mut lines = vec![String::new()];
+        lines.extend(wrap_text(text, max_width));
+        return lines;
     }
-    Path::new(cwd)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|n| format!("…/{n}"))
-        .unwrap_or_else(|| truncate_display(cwd, 20))
+    let marker: String = "x".repeat(lead_w - 1);
+    let mut lines = wrap_text(&format!("{marker} {text}"), max_width);
+    if let Some(first) = lines.first_mut() {
+        *first = first.get(lead_w..).unwrap_or("").to_string();
+    }
+    lines
 }
 
+fn last_message(app: &App) -> Option<OledMessage> {
+    app.guide
+        .as_ref()
+        .and_then(|g| build_view_messages(g).into_iter().last())
+}
+
+/// DECK mode: the OLED collapses to a one-row ticker showing the latest transmission.
 pub fn render_oled_ticker(frame: &mut Frame, app: &mut App, area: Rect) {
     if area.width < 10 || area.height == 0 {
         return;
     }
     let t = app.theme;
+    fill_rect(frame.buffer_mut(), area, t.oled_bg);
+    let y = area.y + area.height.saturating_sub(1) / 2;
+    let right_edge = area.x + area.width;
 
-    if area.height >= 2 {
-        draw_heavy_rule_row(
-            frame.buffer_mut(),
-            area.x,
-            area.y,
-            area.width,
-            t.bezel,
-            t.chassis,
+    let last = last_message(app);
+    let open = "[TAB] OPEN OLED ▴";
+    let open_w = text_w(open);
+    let buf = frame.buffer_mut();
+    let mut x = put_str(
+        buf,
+        area.x + 2,
+        y,
+        "OLED // CLAUDE",
+        bold(t.accent_oled, t.oled_bg),
+        right_edge,
+    );
+    x += 2;
+    let open_x = right_edge.saturating_sub(open_w + 2);
+    if open_x > x + 4 {
+        let (text, fg) = match &last {
+            Some(m) if m.role == OledRole::Fault => (m.text.clone(), t.led_err),
+            Some(m) => (m.text.clone(), t.oled_muted),
+            None => ("STANDBY".to_string(), t.oled_muted),
+        };
+        let avail = open_x.saturating_sub(x + 2) as usize;
+        let one_line = text.replace('\n', " ");
+        put_str(
+            buf,
+            x,
+            y,
+            &truncate_display(&one_line, avail),
+            fg_bg(fg, t.oled_bg),
+            open_x,
         );
+        put_str(buf, open_x, y, open, bold(t.led_ok, t.oled_bg), right_edge);
     }
 
-    let row_y = if area.height >= 2 { area.y + 1 } else { area.y };
-    let row = Rect::new(area.x, row_y, area.width, 1);
-    fill_rect(frame.buffer_mut(), row, t.oled_bg);
-
-    let last_msg = app
-        .guide
-        .as_ref()
-        .and_then(|g| build_view_messages(g).into_iter().last());
-    let has_fault =
-        app.any_step_fault() || last_msg.as_ref().is_some_and(|m| m.role == OledRole::Fault);
-
-    let open_chip = " Tab  Open OLED ▴ ";
-    let open_w = UnicodeWidthStr::width(open_chip) as u16;
-    let mut lb = LineBuilder::new();
-    let oled = Style::default().bg(t.oled_bg);
-
-    lb.push(
-        " ● ",
-        Style::default()
-            .fg(if has_fault { t.led_err } else { t.accent_oled })
-            .bg(t.oled_bg),
-    );
-    lb.push(
-        "Claude  ",
-        Style::default()
-            .fg(t.accent_oled)
-            .bg(t.oled_bg)
-            .add_modifier(Modifier::BOLD),
-    );
-
-    let preview_avail = area.width.saturating_sub(lb.col() + open_w + 1) as usize;
-    let preview_text = last_msg
-        .as_ref()
-        .map(|m| m.text.as_str())
-        .unwrap_or("Standby");
-    let preview_fg = if last_msg.as_ref().is_some_and(|m| m.role == OledRole::Fault) {
-        t.led_err
-    } else {
-        t.oled_muted
-    };
-    lb.push(
-        truncate_display(preview_text, preview_avail),
-        Style::default().fg(preview_fg).bg(t.oled_bg),
-    );
-    lb.push_pad_to(area.width.saturating_sub(open_w), ' ', oled);
-    lb.push(
-        open_chip,
-        Style::default()
-            .fg(t.led_ok)
-            .bg(t.oled_bg)
-            .add_modifier(Modifier::BOLD),
-    );
-
-    frame.render_widget(Paragraph::new(lb.finish().line), row);
     app.hits.push(HitRegion {
         rect: area,
         action: HitAction::SetHwMode(HwMode::Coop),
@@ -265,188 +236,186 @@ pub fn render_oled_ticker(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 pub fn render_oled_panel(frame: &mut Frame, app: &mut App, area: Rect) {
-    if area.width < 12 || area.height < 4 {
-        return;
-    }
     let t = app.theme;
     fill_rect(frame.buffer_mut(), area, t.oled_bg);
+    if area.width < 12 || area.height < 3 {
+        return;
+    }
 
     app.hits.push(HitRegion {
         rect: area,
         action: HitAction::FocusOled,
     });
 
-    // Row 0: crisp heavy horizontal instrument divider when split below Deck
-    let has_top_seam = app.hw_mode != HwMode::Oled;
-    if has_top_seam {
-        draw_heavy_rule_row(
+    let mut y = area.y;
+    let bottom = area.y + area.height;
+
+    // When the deck is hidden the OLED meets the top plate directly: carry its bezel seam.
+    let seam = app.deck_rect.height == 0 && area.height >= 8;
+    if seam {
+        hrun(
             frame.buffer_mut(),
             area.x,
-            area.y,
+            y,
             area.width,
-            t.bezel,
-            t.chassis,
+            TOP_HAIRLINE,
+            fg_bg(t.bezel, t.oled_panel),
         );
+        y += 1;
     }
 
-    // OLED header strip with power/fault/sync LED + linked channel + optional cwd + mode switch
-    let hdr_y = if has_top_seam { area.y + 1 } else { area.y };
-    let hdr_rect = Rect::new(area.x, hdr_y, area.width, 1);
-    fill_rect(frame.buffer_mut(), hdr_rect, t.oled_panel);
-    {
-        let toggle_lbl = if app.hw_mode == HwMode::Oled {
-            " Shift+Tab  Split "
-        } else {
-            " Tab  Full OLED "
-        };
-        let toggle_target = if app.hw_mode == HwMode::Oled {
-            HwMode::Coop
-        } else {
-            HwMode::Oled
-        };
-        let toggle_w = UnicodeWidthStr::width(toggle_lbl) as u16;
+    // Header strip
+    render_oled_header(frame, app, Rect::new(area.x, y, area.width, 1));
+    y += 1;
 
-        let led_fg = if app.any_step_fault() {
-            t.led_err
-        } else if app.awaiting_agent_since.is_some() {
-            t.led_ok
-        } else {
-            t.accent_oled
-        };
-
-        let cwd_tag = app
-            .guide
-            .as_ref()
-            .and_then(|g| g.cwd.as_deref())
-            .filter(|c| !c.trim().is_empty())
-            .map(|c| format!("  {}", shorten_cwd(c)));
-        let cwd_w = cwd_tag
-            .as_deref()
-            .map(|s| UnicodeWidthStr::width(s) as u16)
-            .unwrap_or(0);
-        let show_cwd = cwd_w > 0 && area.width >= 74;
-
-        let mut lb = LineBuilder::new();
-        let panel = Style::default().bg(t.oled_panel);
-        lb.push(" ● ", Style::default().fg(led_fg).bg(t.oled_panel));
-        lb.push(
-            "Claude  ",
-            Style::default()
-                .fg(t.accent_oled)
-                .bg(t.oled_panel)
-                .add_modifier(Modifier::BOLD),
+    // Hairline under the header (top padding of the log)
+    if bottom.saturating_sub(y) >= 5 {
+        hrun(
+            frame.buffer_mut(),
+            area.x,
+            y,
+            area.width,
+            TOP_HAIRLINE,
+            fg_bg(t.oled_rule, t.oled_bg),
         );
-
-        let right_reserve = toggle_w + if show_cwd { cwd_w + 1 } else { 1 };
-        let sub_avail = area.width.saturating_sub(lb.col() + right_reserve) as usize;
-        if app.awaiting_agent_since.is_some() {
-            lb.push(
-                truncate_display("Waiting for reply…", sub_avail),
-                Style::default().fg(t.led_ok).bg(t.oled_panel),
-            );
-        } else if let Some(step) = app.current_step() {
-            let link = format!("Linked to {:02}  {}", app.selected_step + 1, step.title);
-            lb.push(
-                truncate_display(&link, sub_avail),
-                Style::default().fg(t.oled_muted).bg(t.oled_panel),
-            );
-        }
-
-        if show_cwd {
-            if let Some(tag) = cwd_tag {
-                let cwd_x = area.width.saturating_sub(toggle_w + cwd_w + 1);
-                if lb.col() < cwd_x {
-                    lb.push_pad_to(cwd_x, ' ', panel);
-                    lb.push(tag, Style::default().fg(t.oled_muted).bg(t.oled_panel));
-                }
-            }
-        }
-
-        lb.push_pad_to(area.width.saturating_sub(toggle_w), ' ', panel);
-        lb.push_hit(
-            toggle_lbl,
-            Style::default().fg(t.oled_muted).bg(t.oled_panel),
-            HitAction::SetHwMode(toggle_target),
-        );
-
-        let vl = lb.finish();
-        register_line_hits(
-            &mut app.hits,
-            hdr_rect.x,
-            hdr_rect.y,
-            hdr_rect.width,
-            &vl.hits,
-        );
-        frame.render_widget(Paragraph::new(vl.line), hdr_rect);
+        y += 1;
     }
 
-    // Bottom composer row (1 row) + crisp hairline divider directly above when not showing confirm tray
-    let composer_y = area.y + area.height - 1;
-    let composer_rect = Rect::new(area.x, composer_y, area.width, 1);
+    // Composer at the bottom
+    let remaining = bottom.saturating_sub(y);
+    let composer_h: u16 = if remaining >= 6 { 2 } else { 1 };
+    let composer = Rect::new(area.x, bottom - composer_h, area.width, composer_h);
 
-    // Optional inline ConfirmHandoff tray directly above composer
+    // Confirm tray above the composer
     let pending = match &app.mode {
         Mode::ConfirmHandoff(p) => Some(p.clone()),
         _ => None,
     };
-    let top_chrome_h: u16 = if has_top_seam { 2 } else { 1 };
-    let show_composer_rule = pending.is_none() && area.height >= 9;
-    let bot_chrome_h: u16 = if show_composer_rule { 2 } else { 1 };
-
-    let avail_mid_h = area.height.saturating_sub(top_chrome_h + bot_chrome_h);
-    let confirm_h = if let Some(ref p) = pending {
-        let warn_extra = usize::from(p.missing_inputs_count > 0);
-        let wanted = (3 + p.preview_lines.len().min(4) + warn_extra) as u16;
-        wanted.min(avail_mid_h)
+    let mid_h = bottom.saturating_sub(composer_h).saturating_sub(y);
+    let tray_h = pending
+        .as_ref()
+        .map(|p| tray_height(p).min(mid_h))
+        .unwrap_or(0);
+    let log = Rect::new(area.x, y, area.width, mid_h.saturating_sub(tray_h));
+    if log.height > 0 {
+        render_oled_log(frame, app, log);
     } else {
-        0
+        app.oled_viewport_h = 0;
+    }
+    if let Some(p) = pending {
+        if tray_h >= 3 {
+            let tray = Rect::new(area.x, log.y + log.height, area.width, tray_h);
+            render_confirm_tray(frame, app, &p, tray);
+        }
+    }
+
+    render_oled_composer(frame, app, composer);
+}
+
+fn render_oled_header(frame: &mut Frame, app: &mut App, row: Rect) {
+    let t = app.theme;
+    fill_rect(frame.buffer_mut(), row, t.oled_panel);
+    let right_edge = row.x + row.width;
+    let (toggle, target) = if app.hw_mode == HwMode::Oled {
+        ("[⇧TAB] SPLIT", HwMode::Coop)
+    } else {
+        ("[TAB] FULL OLED", HwMode::Oled)
+    };
+    let toggle_w = text_w(toggle);
+    let toggle_x = right_edge.saturating_sub(toggle_w + 2);
+
+    let fault = app.any_step_fault();
+    let awaiting = app.awaiting_agent_since.is_some();
+    let blink_on = (app.tick / 4).is_multiple_of(2);
+    let led_fg = if fault {
+        if blink_on {
+            t.led_err
+        } else {
+            mix(t.led_err, t.oled_panel, 0.25)
+        }
+    } else if awaiting {
+        t.led_ok
+    } else {
+        t.accent_oled
     };
 
-    let log_y = area.y + top_chrome_h;
-    let log_h = avail_mid_h.saturating_sub(confirm_h);
-
-    // Render scrollable OLED message log
-    if log_h > 0 {
-        let log_rect = Rect::new(area.x, log_y, area.width, log_h);
-        render_oled_log(frame, app, log_rect);
-    }
-
-    // Render ConfirmHandoff tray if active
-    if let (Some(p), true) = (pending, confirm_h >= 2) {
-        let tray_rect = Rect::new(
-            area.x,
-            composer_y.saturating_sub(confirm_h),
-            area.width,
-            confirm_h,
+    let buf = frame.buffer_mut();
+    let mut x = put_str(
+        buf,
+        row.x + 2,
+        row.y,
+        "●",
+        fg_bg(led_fg, t.oled_panel),
+        toggle_x,
+    );
+    x = put_str(
+        buf,
+        x + 1,
+        row.y,
+        "OLED CO-PILOT",
+        bold(t.accent_oled, t.oled_panel),
+        toggle_x,
+    );
+    let (sub, sub_fg) = if awaiting {
+        ("CLAUDE CODE // AWAITING REPLY…".to_string(), t.led_ok)
+    } else {
+        (
+            format!("CLAUDE CODE // LINKED TO CH {:02}", app.selected_step + 1),
+            t.oled_muted,
+        )
+    };
+    let avail = toggle_x.saturating_sub(x + 4) as usize;
+    if avail >= 8 {
+        put_str(
+            buf,
+            x + 2,
+            row.y,
+            &truncate_display(&sub, avail),
+            fg_bg(sub_fg, t.oled_panel),
+            toggle_x,
         );
-        render_confirm_tray(frame, app, &p, tray_rect);
     }
-
-    if show_composer_rule {
-        draw_light_rule_row(
-            frame.buffer_mut(),
-            area.x,
-            composer_y.saturating_sub(1),
-            area.width,
-            t.oled_rule,
-            t.oled_bg,
+    if toggle_x > row.x + 20 {
+        put_str(
+            buf,
+            toggle_x,
+            row.y,
+            toggle,
+            fg_bg(t.oled_muted, t.oled_panel),
+            right_edge,
         );
+        app.hits.push(HitRegion {
+            rect: Rect::new(toggle_x, row.y, toggle_w, 1),
+            action: HitAction::SetHwMode(target),
+        });
     }
+}
 
-    // Render inline composer bar
-    render_oled_composer(frame, app, composer_rect);
+/// Builds one full-width log row: `pad` cells of left padding, `f` content, padded with `fill`.
+fn log_row(
+    w: u16,
+    pad: u16,
+    base: Color,
+    fill: Color,
+    f: impl FnOnce(&mut LineBuilder),
+) -> VirtualLine {
+    let mut lb = LineBuilder::new();
+    lb.push(" ".repeat(pad as usize), bg(base));
+    f(&mut lb);
+    lb.push_pad_to(w.saturating_sub(pad), ' ', bg(fill));
+    lb.push_pad_to(w, ' ', bg(base));
+    lb.finish()
 }
 
 fn render_oled_log(frame: &mut Frame, app: &mut App, area: Rect) {
     let t = app.theme;
     app.oled_viewport_h = area.height;
-
-    let pad_l = if area.width >= 36 { 2u16 } else { 1u16 };
-    let content_x = area.x + pad_l;
-    let content_w = area.width.saturating_sub(pad_l + 2);
-    if content_w < 8 {
+    let pad: u16 = if area.width >= 36 { 2 } else { 1 };
+    let inner = area.width.saturating_sub(pad * 2);
+    if inner < 8 {
         return;
     }
+    let base = t.oled_bg;
 
     let messages = app
         .guide
@@ -455,284 +424,251 @@ fn render_oled_log(frame: &mut Frame, app: &mut App, area: Rect) {
         .unwrap_or_default();
 
     let mut vlines: Vec<VirtualLine> = Vec::new();
-    let oled = Style::default().bg(t.oled_bg);
-
     if messages.is_empty() {
-        let mut lb = LineBuilder::new();
-        lb.push(
-            truncate_display(
-                "No messages yet. Press m to message Claude.",
-                content_w as usize,
-            ),
-            Style::default().fg(t.oled_muted).bg(t.oled_bg),
-        );
-        lb.push_pad_to(content_w, ' ', oled);
-        vlines.push(lb.finish());
-    } else {
-        for (idx, msg) in messages.iter().enumerate() {
-            if idx > 0 {
-                let mut blank = LineBuilder::new();
-                blank.push_pad_to(content_w, ' ', oled);
-                vlines.push(blank.finish());
+        vlines.push(log_row(area.width, pad, base, base, |lb| {
+            lb.push(
+                truncate_display(
+                    "NO TRANSMISSIONS YET. PRESS M TO MESSAGE CLAUDE.",
+                    inner as usize,
+                ),
+                fg_bg(t.oled_muted, base),
+            );
+        }));
+    }
+    for (idx, msg) in messages.iter().enumerate() {
+        if idx > 0 {
+            vlines.push(log_row(area.width, pad, base, base, |_| {}));
+        }
+        match msg.role {
+            OledRole::Sys => {
+                for (li, line) in wrap_text(&msg.text, inner.saturating_sub(2) as usize)
+                    .into_iter()
+                    .enumerate()
+                {
+                    vlines.push(log_row(area.width, pad, base, base, |lb| {
+                        lb.push(if li == 0 { "▸ " } else { "  " }, fg_bg(t.led_ok, base));
+                        lb.push(line, fg_bg(t.led_ok, base));
+                    }));
+                }
             }
-            match msg.role {
-                OledRole::Sys => {
-                    let wrapped = wrap_text(&msg.text, content_w.saturating_sub(2) as usize);
-                    for (li, line_txt) in wrapped.into_iter().enumerate() {
-                        let mut lb = LineBuilder::new();
-                        lb.push(
-                            if li == 0 { "▸ " } else { "  " },
-                            Style::default().fg(t.led_ok).bg(t.oled_bg),
-                        );
-                        lb.push(line_txt, Style::default().fg(t.led_ok).bg(t.oled_bg));
-                        lb.push_pad_to(content_w, ' ', oled);
-                        vlines.push(lb.finish());
-                    }
+            OledRole::Fault => {
+                let strip = t.oled_fault_bg;
+                for (li, line) in wrap_text(&msg.text, inner.saturating_sub(4) as usize)
+                    .into_iter()
+                    .enumerate()
+                {
+                    vlines.push(log_row(area.width, pad, base, strip, |lb| {
+                        lb.push("▍", fg_bg(t.led_err, strip));
+                        lb.push(if li == 0 { " ! " } else { "   " }, bold(t.led_err, strip));
+                        lb.push(line, bold(t.led_err, strip));
+                    }));
                 }
-                OledRole::Fault => {
-                    let bg = t.oled_fault_bg;
-                    let wrapped = wrap_text(&msg.text, content_w.saturating_sub(4) as usize);
-                    for (li, line_txt) in wrapped.into_iter().enumerate() {
-                        let mut lb = LineBuilder::new();
-                        lb.push("▎", Style::default().fg(t.led_err).bg(bg));
-                        lb.push(
-                            if li == 0 { " ! " } else { "   " },
-                            Style::default()
-                                .fg(t.led_err)
-                                .bg(bg)
-                                .add_modifier(Modifier::BOLD),
-                        );
-                        lb.push(line_txt, Style::default().fg(t.oled_ink).bg(bg));
-                        lb.push_pad_to(content_w, ' ', Style::default().bg(bg));
-                        vlines.push(lb.finish());
-                    }
-                }
-                OledRole::User => {
-                    let bg = t.oled_panel;
-                    let wrapped = wrap_text(&msg.text, content_w.saturating_sub(4) as usize);
-                    for (li, line_txt) in wrapped.into_iter().enumerate() {
-                        let mut lb = LineBuilder::new();
-                        lb.push("▎", Style::default().fg(t.accent_oled).bg(bg));
+            }
+            OledRole::User => {
+                let strip = t.oled_panel;
+                for (li, line) in wrap_text(&msg.text, inner.saturating_sub(4) as usize)
+                    .into_iter()
+                    .enumerate()
+                {
+                    vlines.push(log_row(area.width, pad, base, strip, |lb| {
+                        lb.push("▍", fg_bg(t.accent_oled, strip));
                         lb.push(
                             if li == 0 { " > " } else { "   " },
-                            Style::default()
-                                .fg(t.accent_oled)
-                                .bg(bg)
-                                .add_modifier(Modifier::BOLD),
+                            fg_bg(t.oled_ink, strip),
                         );
-                        lb.push(line_txt, Style::default().fg(t.oled_ink).bg(bg));
-                        lb.push_pad_to(content_w, ' ', Style::default().bg(bg));
-                        vlines.push(lb.finish());
-                    }
+                        lb.push(line, fg_bg(t.oled_ink, strip));
+                    }));
                 }
-                OledRole::Claude => {
-                    let prefix = "Claude  ";
-                    let prefix_w = UnicodeWidthStr::width(prefix) as u16;
-                    let wrapped = wrap_text(
-                        &msg.text,
-                        content_w.saturating_sub(prefix_w).max(10) as usize,
-                    );
-                    for (li, line_txt) in wrapped.into_iter().enumerate() {
-                        let mut lb = LineBuilder::new();
+            }
+            OledRole::Claude => {
+                let lead = "CLAUDE // ";
+                let lead_w = text_w(lead) as usize;
+                for (li, line) in wrap_with_lead(&msg.text, lead_w, inner as usize)
+                    .into_iter()
+                    .enumerate()
+                {
+                    vlines.push(log_row(area.width, pad, base, base, |lb| {
                         if li == 0 {
-                            lb.push(
-                                prefix,
-                                Style::default()
-                                    .fg(t.accent_oled)
-                                    .bg(t.oled_bg)
-                                    .add_modifier(Modifier::BOLD),
-                            );
-                        } else {
-                            lb.push(" ".repeat(prefix_w as usize), oled);
+                            lb.push(lead, bold(t.accent_oled, base));
                         }
-                        lb.push(line_txt, Style::default().fg(t.oled_ink).bg(t.oled_bg));
-                        lb.push_pad_to(content_w, ' ', oled);
-                        vlines.push(lb.finish());
-                    }
+                        lb.push(line, fg_bg(t.oled_ink, base));
+                    }));
                 }
             }
         }
     }
 
-    let total_lines = vlines.len() as u16;
-    let max_scroll = total_lines.saturating_sub(area.height);
+    let total = vlines.len() as u16;
+    let max_scroll = total.saturating_sub(area.height);
     app.oled_max_scroll = max_scroll;
     if app.oled_follow || app.oled_scroll > max_scroll {
         app.oled_scroll = max_scroll;
     }
-
     let start = app.oled_scroll as usize;
-    let visible: Vec<Line<'static>> = vlines
+    for (row, vl) in vlines
         .iter()
         .skip(start)
         .take(area.height as usize)
-        .map(|vl| vl.line.clone())
-        .collect();
+        .enumerate()
+    {
+        let y = area.y + row as u16;
+        frame.buffer_mut().set_line(area.x, y, &vl.line, area.width);
+        register_line_hits(&mut app.hits, area.x, y, area.width, &vl.hits);
+    }
 
-    let content_area = Rect::new(content_x, area.y, content_w, area.height);
-    frame.render_widget(Paragraph::new(visible), content_area);
-
-    if total_lines > area.height {
+    if total > area.height {
+        let bar = Rect::new(area.x + area.width - 1, area.y, 1, area.height);
         let mut sb_state =
             ScrollbarState::new(max_scroll as usize).position(app.oled_scroll as usize);
         let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
             .begin_symbol(None)
             .end_symbol(None)
-            .track_symbol(Some("│"))
-            .thumb_symbol("┃")
-            .thumb_style(Style::default().fg(t.oled_muted).bg(t.oled_bg))
-            .track_style(Style::default().fg(t.oled_rule).bg(t.oled_bg));
-        frame.render_stateful_widget(scrollbar, area, &mut sb_state);
+            .track_symbol(Some("▕"))
+            .thumb_symbol("▐")
+            .thumb_style(fg_bg(t.oled_muted, base))
+            .track_style(fg_bg(t.oled_rule, base));
+        frame.render_stateful_widget(scrollbar, bar, &mut sb_state);
     }
+}
+
+fn tray_height(p: &PendingHandoff) -> u16 {
+    // seam + title + preview + warning + spacer + keys (the composer rule closes the tray)
+    let preview = p.preview_lines.len().min(6) as u16;
+    let warn = u16::from(p.missing_inputs_count > 0);
+    1 + 1 + preview + warn + 1 + 1
 }
 
 fn render_confirm_tray(frame: &mut Frame, app: &mut App, pending: &PendingHandoff, area: Rect) {
     let t = app.theme;
-    let bg = t.oled_confirm_bg;
-    fill_rect(frame.buffer_mut(), area, bg);
-    let bg_style = Style::default().bg(bg);
-
-    let mut cur_y = area.y;
-    let end_y = area.y + area.height;
-    let action_y = end_y.saturating_sub(1);
+    let tray = t.oled_confirm_bg;
+    fill_rect(frame.buffer_mut(), area, tray);
+    let right_edge = area.x + area.width;
+    let x0 = area.x + 2;
+    let bottom = area.y + area.height;
     let has_missing = pending.missing_inputs_count > 0;
 
-    // Row 0: title + target label
-    if cur_y < action_y {
-        let mut lb = LineBuilder::new();
-        lb.push("▎", Style::default().fg(t.accent_oled).bg(bg));
-        lb.push(
-            " ▲ Confirm handoff to Claude",
-            Style::default()
-                .fg(t.accent_oled)
-                .bg(bg)
-                .add_modifier(Modifier::BOLD),
-        );
-        let right = format!("{} ", pending.target_label);
-        let right_w = UnicodeWidthStr::width(right.as_str()) as u16;
-        if lb.col() + right_w + 2 < area.width {
-            lb.push_pad_to(area.width.saturating_sub(right_w), ' ', bg_style);
-            lb.push(right, Style::default().fg(t.oled_muted).bg(bg));
-        }
-        lb.push_pad_to(area.width, ' ', bg_style);
-        frame.render_widget(
-            Paragraph::new(lb.finish().line),
-            Rect::new(area.x, cur_y, area.width, 1),
-        );
-        cur_y += 1;
-    }
-
-    // Preview lines (reserving 1 line if warning is needed)
-    let warn_reserve = if has_missing { 1u16 } else { 0u16 };
-    let max_preview = action_y.saturating_sub(cur_y + warn_reserve) as usize;
-    for line_txt in pending.preview_lines.iter().take(max_preview) {
-        let mut lb = LineBuilder::new();
-        lb.push("▎  ", Style::default().fg(t.accent_oled).bg(bg));
-        let avail = area.width.saturating_sub(4) as usize;
-        lb.push(
-            truncate_display(line_txt, avail),
-            Style::default().fg(t.led_ok).bg(bg),
-        );
-        lb.push_pad_to(area.width, ' ', bg_style);
-        frame.render_widget(
-            Paragraph::new(lb.finish().line),
-            Rect::new(area.x, cur_y, area.width, 1),
-        );
-        cur_y += 1;
-    }
-
-    // Optional non-blocking missing inputs warning line
-    if has_missing && cur_y < action_y {
-        let warn_msg = format!(
-            "! {} empty input{} remaining",
-            pending.missing_inputs_count,
-            if pending.missing_inputs_count == 1 {
-                ""
-            } else {
-                "s"
-            }
-        );
-        let mut lb = LineBuilder::new();
-        lb.push("▎  ", Style::default().fg(t.accent_oled).bg(bg));
-        lb.push(
-            truncate_display(&warn_msg, area.width.saturating_sub(4) as usize),
-            Style::default().fg(t.led_warn).bg(bg),
-        );
-        lb.push_pad_to(area.width, ' ', bg_style);
-        frame.render_widget(
-            Paragraph::new(lb.finish().line),
-            Rect::new(area.x, cur_y, area.width, 1),
-        );
-        cur_y += 1;
-    }
-
-    // Continuous left accent rail on any spacer rows between preview and actions
-    while cur_y < action_y {
-        let mut lb = LineBuilder::new();
-        lb.push("▎", Style::default().fg(t.accent_oled).bg(bg));
-        lb.push_pad_to(area.width, ' ', bg_style);
-        frame.render_widget(
-            Paragraph::new(lb.finish().line),
-            Rect::new(area.x, cur_y, area.width, 1),
-        );
-        cur_y += 1;
-    }
-
-    // Action row at bottom of tray
-    let cancel_bg = if t.is_ansi { t.oled_panel } else { t.oled_rule };
-    let mut lb = LineBuilder::new();
-    lb.push("▎  ", Style::default().fg(t.accent_oled).bg(bg));
-    lb.push_hit(" a  Commit ", t.ok_keycap(), HitAction::ApproveHandoff);
-    lb.push("  ", bg_style);
-    lb.push_hit(
-        " d  Cancel ",
-        Style::default()
-            .fg(t.led_err)
-            .bg(cancel_bg)
-            .add_modifier(Modifier::BOLD),
-        HitAction::CancelHandoff,
+    // Accent hairline across the top of the tray.
+    hrun(
+        frame.buffer_mut(),
+        area.x,
+        area.y,
+        area.width,
+        TOP_HAIRLINE,
+        fg_bg(t.accent_oled, tray),
     );
-    if has_missing {
-        let edit_btn = " i  Edit missing ";
-        if lb.col() + 2 + UnicodeWidthStr::width(edit_btn) as u16 <= area.width {
-            lb.push("  ", bg_style);
-            lb.push_hit(
-                edit_btn,
-                Style::default()
-                    .fg(t.led_warn)
-                    .bg(cancel_bg)
-                    .add_modifier(Modifier::BOLD),
-                HitAction::EditMissingInput,
-            );
+
+    // Keys row closes the tray; the composer's rule row below provides the padding.
+    let keys_y = bottom - 1;
+    let mut y = area.y + 1;
+
+    let title = if pending.target_label.eq_ignore_ascii_case("claude") {
+        "▲ CONFIRM HANDOFF TO CLAUDE".to_string()
+    } else {
+        format!("▲ CONFIRM WRITE TO {}", pending.target_label)
+    };
+    if y < keys_y {
+        put_str(
+            frame.buffer_mut(),
+            x0,
+            y,
+            &truncate_display(&title, area.width.saturating_sub(4) as usize),
+            bold(t.accent_oled, tray),
+            right_edge,
+        );
+        y += 1;
+    }
+
+    let warn_reserve = u16::from(has_missing);
+    let spacer_reserve = u16::from(area.height >= tray_height(pending));
+    let max_preview = keys_y.saturating_sub(y + warn_reserve + spacer_reserve) as usize;
+    for line in pending.preview_lines.iter().take(max_preview) {
+        put_str(
+            frame.buffer_mut(),
+            x0,
+            y,
+            &truncate_display(line, area.width.saturating_sub(4) as usize),
+            fg_bg(t.led_ok, tray),
+            right_edge,
+        );
+        y += 1;
+    }
+    if has_missing && y < keys_y {
+        let n = pending.missing_inputs_count;
+        let warn = format!(
+            "! {n} EMPTY INPUT{} REMAINING",
+            if n == 1 { "" } else { "S" }
+        );
+        put_str(
+            frame.buffer_mut(),
+            x0,
+            y,
+            &truncate_display(&warn, area.width.saturating_sub(4) as usize),
+            bold(t.led_warn, tray),
+            right_edge,
+        );
+    }
+
+    // Keys
+    let commit = " [A] COMMIT ";
+    let abort = " [D] ABORT ";
+    let edit = " [I] EDIT MISSING ";
+    let key_bg = if t.is_ansi { t.oled_panel } else { t.oled_rule };
+    let mut x = x0;
+    let mut keys: Vec<(u16, u16, HitAction)> = Vec::new();
+    {
+        let buf = frame.buffer_mut();
+        let end = put_str(buf, x, keys_y, commit, t.ok_keycap(), right_edge);
+        keys.push((x, end - x, HitAction::ApproveHandoff));
+        x = end + 2;
+        let end = put_str(buf, x, keys_y, abort, bold(t.led_err, key_bg), right_edge);
+        keys.push((x, end.saturating_sub(x), HitAction::CancelHandoff));
+        x = end + 2;
+        if has_missing && x + text_w(edit) <= right_edge {
+            let end = put_str(buf, x, keys_y, edit, bold(t.led_warn, key_bg), right_edge);
+            keys.push((x, end.saturating_sub(x), HitAction::EditMissingInput));
         }
     }
-    lb.push_pad_to(area.width, ' ', bg_style);
-    let vl = lb.finish();
-    register_line_hits(&mut app.hits, area.x, action_y, area.width, &vl.hits);
-    frame.render_widget(
-        Paragraph::new(vl.line),
-        Rect::new(area.x, action_y, area.width, 1),
-    );
+    for (kx, kw, action) in keys {
+        if kw > 0 {
+            app.hits.push(HitRegion {
+                rect: Rect::new(kx, keys_y, kw, 1),
+                action,
+            });
+        }
+    }
 }
 
 fn render_oled_composer(frame: &mut Frame, app: &mut App, area: Rect) {
     let t = app.theme;
-    fill_rect(frame.buffer_mut(), area, t.oled_panel);
-    let panel = Style::default().bg(t.oled_panel);
+    let panel = t.oled_panel;
+    fill_rect(frame.buffer_mut(), area, panel);
+    if area.height == 0 {
+        return;
+    }
+    if area.height >= 2 {
+        hrun(
+            frame.buffer_mut(),
+            area.x,
+            area.y,
+            area.width,
+            TOP_HAIRLINE,
+            fg_bg(t.oled_rule, panel),
+        );
+    }
+    let row = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
     let composing = app.mode == Mode::OledCompose;
     let has_text = !app.oled_composer.is_empty();
 
-    let send_btn = " Send ↵ ";
-    let send_w = UnicodeWidthStr::width(send_btn) as u16 + 1; // btn + trailing pad
+    let tx = " TX ↵ ";
+    let tx_w = text_w(tx);
+    let tx_x = (row.x + row.width).saturating_sub(tx_w + 2);
+    let field_x = row.x + 4;
+    let field_w = tx_x.saturating_sub(field_x + 2) as usize;
+
     let mut lb = LineBuilder::new();
-
-    let prompt_style = Style::default()
-        .fg(t.accent_oled)
-        .bg(t.oled_panel)
-        .add_modifier(Modifier::BOLD);
-    lb.push_hit(" › ", prompt_style, HitAction::FocusOledCompose);
-
-    let field_w = area.width.saturating_sub(lb.col() + send_w + 1) as usize;
+    lb.push_hit("  ", bg(panel), HitAction::FocusOledCompose);
+    lb.push_hit(">", bold(t.accent_oled, panel), HitAction::FocusOledCompose);
+    lb.push_hit(" ", bg(panel), HitAction::FocusOledCompose);
     if composing {
         let (before, after) = render_input_with_cursor(
             &app.oled_composer.text,
@@ -740,51 +676,42 @@ fn render_oled_composer(frame: &mut Frame, app: &mut App, area: Rect) {
             false,
             field_w.max(4),
         );
+        let blink_on = (app.tick / 4).is_multiple_of(2);
+        let caret = if blink_on {
+            t.accent_oled
+        } else {
+            mix(t.accent_oled, panel, 0.15)
+        };
         lb.push_hit(
             before,
-            Style::default().fg(t.oled_ink).bg(t.oled_panel),
+            fg_bg(t.oled_ink, panel),
             HitAction::FocusOledCompose,
         );
-        lb.push_hit(
-            "█",
-            Style::default()
-                .fg(t.accent_oled)
-                .bg(t.oled_panel)
-                .add_modifier(Modifier::BOLD),
-            HitAction::FocusOledCompose,
-        );
-        lb.push_hit(
-            after,
-            Style::default().fg(t.oled_ink).bg(t.oled_panel),
-            HitAction::FocusOledCompose,
-        );
+        lb.push_hit("█", fg_bg(caret, panel), HitAction::FocusOledCompose);
+        lb.push_hit(after, fg_bg(t.oled_ink, panel), HitAction::FocusOledCompose);
     } else if has_text {
-        let draft = format!("{}  (draft, press m)", app.oled_composer.text);
+        let draft = format!("{}  (DRAFT — PRESS M)", app.oled_composer.text);
         lb.push_hit(
             truncate_display(&draft, field_w),
-            Style::default().fg(t.oled_muted).bg(t.oled_panel),
+            fg_bg(t.oled_muted, panel),
             HitAction::FocusOledCompose,
         );
     } else {
+        let hint_fg = mix(t.oled_ink, panel, 0.45);
         lb.push_hit(
-            truncate_display("Message Claude…  (press m)", field_w),
-            Style::default().fg(t.oled_muted).bg(t.oled_panel),
+            truncate_display("TRANSMIT TO CLAUDE…  (press m)", field_w),
+            fg_bg(hint_fg, panel),
             HitAction::FocusOledCompose,
         );
     }
-
-    lb.push_hit_pad_to(
-        area.width.saturating_sub(send_w),
-        ' ',
-        panel,
-        HitAction::FocusOledCompose,
-    );
-    lb.push_hit(send_btn, t.accent_keycap(), HitAction::SubmitOledCompose);
-    lb.push(" ", panel);
-
+    lb.push_hit_pad_to(tx_x - row.x, ' ', bg(panel), HitAction::FocusOledCompose);
+    lb.push_hit(tx, t.accent_keycap(), HitAction::SubmitOledCompose);
+    lb.push_pad_to(row.width, ' ', bg(panel));
     let vl = lb.finish();
-    register_line_hits(&mut app.hits, area.x, area.y, area.width, &vl.hits);
-    frame.render_widget(Paragraph::new(vl.line), area);
+    register_line_hits(&mut app.hits, row.x, row.y, row.width, &vl.hits);
+    frame
+        .buffer_mut()
+        .set_line(row.x, row.y, &vl.line, row.width);
 }
 
 #[cfg(test)]
@@ -800,7 +727,7 @@ mod tests {
         assert_eq!(m1, m2);
         assert_eq!(m1.len(), 2);
         assert_eq!(m1[0].role, OledRole::Sys);
-        assert!(m1[0].text.contains("zero guesswork"));
+        assert!(m1[0].text.starts_with("LINK OK"));
         assert_eq!(m1[1].role, OledRole::Claude);
     }
 

@@ -30,13 +30,14 @@ Before writing a single step:
 3. **Exact UI breadcrumbs**: Put click sequences in `path` (e.g., `["APIs & Services", "Credentials", "+ Create credentials"]`).
 4. **One atomic action per step**:
    - `title`: max 7 words, imperative.
+   - `short`: optional 1–2 word channel name engraved on the patchbay strip (e.g. `OAUTH APP`, `KEY PATCH`); defaults to the title.
    - `action`: max 2 short sentences — what to do right now, no fluff or raw backticks.
    - `fields`: exact form label + exact verbatim value to paste. Rendered as 2-column press-to-latch copy pads (`1`–`9` or click).
-   - `items`: exact runnable commands, SQL/GraphQL queries, env lines, or snippets (`kind`: `command` | `query` | `code` | `env` | `text`). Users can run `command` blocks asynchronously inside the TUI with `x` (or click `▶ Run`, cancel with `Esc` / `Ctrl+x`); clicking the code well itself safely copies without executing.
-   - `verify`: optional single-line shell command that exits `0` when the step succeeded (e.g. `curl -sf http://localhost:3000/api/health`). Pressing `v` runs it asynchronously, renders output inline, and marks the step done on exit `0`. Any non-zero exit lights the channel's blinking **Fault LED** and logs a fault card in the OLED — pressing `f` (`Ask Claude to fix`) sends a `blocked` handoff with exit code and stderr straight back to you.
+   - `items`: exact runnable commands, SQL/GraphQL queries, env lines, or snippets (`kind`: `command` | `query` | `code` | `env` | `text`). Users can run `command` blocks asynchronously inside the TUI with `x` (or click `▶ RUN`, cancel with `Esc` / `Ctrl+x`); clicking the code well itself safely copies without executing.
+   - `verify`: optional single-line shell command that exits `0` when the step succeeded (e.g. `curl -sf http://localhost:3000/api/health`). Pressing `v` runs it asynchronously, renders output inline, and marks the step done on exit `0`. Any non-zero exit lights the channel's blinking **Fault LED** (it stays lit until the verify passes) and logs a fault card in the OLED — pressing `f` (`[F] AUTO-PATCH`) sends a `blocked` handoff with exit code and stderr straight back to you.
    - `expect`: concrete observable verification ("Shows Client ID and Generate secret button").
    - `caution`: only for non-obvious footguns (trailing slashes, wrong region, irreversible deletes).
-5. **Capture values back**: Whenever you need values from the user (API keys, Client IDs, DNS tokens, IDs), add `inputs` (set `"secret": true` for passwords/tokens/secrets). Pressing `S` displays a masked confirmation preview inside the OLED before sending values back.
+5. **Capture values back**: Whenever you need values from the user (API keys, Client IDs, DNS tokens, IDs), add `inputs` (set `"secret": true` for passwords/tokens/secrets). Set `target` to the file you will write them to (e.g. `.env.local`) so the deck shows `[S] STAGE .env.local TO OLED`. Pressing `S` displays a masked `CONFIRM WRITE TO …` preview inside the OLED before sending values back; once committed, write the file yourself and run `stepwise step-done <step>`.
 
 ## 3. Load & Open the TUI
 
@@ -50,6 +51,7 @@ stepwise load --open --json <<'EOF'
   "steps": [
     {
       "id": "create-app",
+      "short": "OAUTH APP",
       "title": "Register OAuth App",
       "action": "Open the exact form below and paste each field.",
       "urls": [{ "label": "GitHub New OAuth App", "url": "https://github.com/settings/applications/new" }],
@@ -62,16 +64,19 @@ stepwise load --open --json <<'EOF'
     },
     {
       "id": "paste-creds",
+      "short": "KEY PATCH",
       "title": "Paste Client ID & Secret",
       "action": "Generate a client secret, then press i to enter both values.",
+      "target": ".env.local",
       "inputs": [
         { "key": "github_client_id", "label": "Client ID", "secret": false },
         { "key": "github_client_secret", "label": "Client Secret", "secret": true }
       ],
-      "expect": "Both slots show ● Saved."
+      "expect": "Both slots show ● STORED."
     },
     {
       "id": "verify-endpoint",
+      "short": "LIVE AUTH",
       "title": "Verify OAuth callback route",
       "items": [
         { "kind": "command", "label": "Check auth route", "content": "curl -sI http://localhost:3000/api/auth/providers | head -n 1" }

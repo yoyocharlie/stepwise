@@ -2,127 +2,113 @@ use crate::model::{
     CopyItem, CopyKind, FieldItem, Guide, InputField, OledRole, Step, StepStatus, UrlItem,
 };
 
+/// The bundled demo guide: a 4-channel GitHub OAuth unit that exercises every pad type
+/// (launch + copy pads, masked inputs with a staged write, runnable commands, a verify unit).
 pub fn demo_guide() -> Guide {
     let mut guide = Guide {
         id: "demo-github-oauth".to_string(),
-        title: "Configure GitHub OAuth for Local App".to_string(),
-        summary: Some(
-            "Exact URLs, form values, live verification, and token capture with zero guesswork."
-                .to_string(),
-        ),
+        title: "GitHub OAuth Unit".to_string(),
+        summary: None,
         cwd: None,
         steps: vec![
             Step {
                 id: "register-app".to_string(),
-                title: "Register a new GitHub OAuth App".to_string(),
-                action: Some(
-                    "Open the exact creation page below and fill in each field verbatim."
-                        .to_string(),
-                ),
+                short: Some("OAUTH APP".to_string()),
+                title: "Register GitHub OAuth Application".to_string(),
+                action: Some("Open form in GitHub and trigger each copy pad below.".to_string()),
+                caution: Some("CALLBACK URL MUST HAVE NO TRAILING SLASH".to_string()),
                 urls: vec![UrlItem {
-                    label: Some("GitHub New OAuth App".to_string()),
+                    label: Some("GITHUB OAUTH FORM".to_string()),
                     url: "https://github.com/settings/applications/new".to_string(),
                 }],
-                path: vec![
-                    "Settings".to_string(),
-                    "Developer settings".to_string(),
-                    "OAuth Apps".to_string(),
-                    "New OAuth App".to_string(),
-                ],
                 fields: vec![
                     FieldItem {
-                        label: "Application name".to_string(),
+                        label: "APP NAME".to_string(),
                         value: "Stepwise Local Dev".to_string(),
                     },
                     FieldItem {
-                        label: "Homepage URL".to_string(),
+                        label: "HOMEPAGE".to_string(),
                         value: "http://localhost:3000".to_string(),
                     },
                     FieldItem {
-                        label: "Authorization callback URL".to_string(),
+                        label: "CALLBACK".to_string(),
                         value: "http://localhost:3000/api/auth/callback/github".to_string(),
                     },
                 ],
-                expect: Some(
-                    "GitHub shows your new Client ID and a 'Generate a new client secret' button."
-                        .to_string(),
-                ),
-                caution: Some(
-                    "Callback URL must match http://localhost:3000/api/auth/callback/github with no trailing slash."
-                        .to_string(),
-                ),
                 status: StepStatus::Active,
-                agent_note: Some(
-                    "Trigger pads 1–4 above, press Space when done, Tab to switch DECK / CO-OP / OLED, or t to change faceplate."
-                        .to_string(),
-                ),
                 ..Step::default()
             },
             Step {
                 id: "capture-credentials".to_string(),
-                title: "Paste Client ID & Client Secret".to_string(),
+                short: Some("KEY PATCH".to_string()),
+                title: "Capture Client ID & Secret → .env.local".to_string(),
                 action: Some(
-                    "Generate a client secret, then press i (or click a slot) so Claude can write .env.local for you."
+                    "Engage INPUT [i] to enter your secret, then hit [S] COMMIT to write .env.local."
                         .to_string(),
                 ),
-                path: vec![
-                    "OAuth App".to_string(),
-                    "Client secrets".to_string(),
-                    "Generate a new client secret".to_string(),
-                ],
+                target: Some(".env.local".to_string()),
                 inputs: vec![
                     InputField {
-                        key: "github_client_id".to_string(),
-                        label: Some("Client ID".to_string()),
+                        key: "GITHUB_CLIENT_ID".to_string(),
+                        label: Some("CLIENT ID".to_string()),
                         placeholder: Some("Ov23li...".to_string()),
-                        value: None,
+                        value: Some("Ov23liK8mP9qXz4r2T1v".to_string()),
                         secret: false,
                     },
                     InputField {
-                        key: "github_client_secret".to_string(),
-                        label: Some("Client Secret".to_string()),
-                        placeholder: Some("Paste generated secret (masked)".to_string()),
+                        key: "GITHUB_CLIENT_SECRET".to_string(),
+                        label: Some("CLIENT SECRET".to_string()),
+                        placeholder: Some("PRESS [I] TO LOAD MASKED SECRET".to_string()),
                         value: None,
                         secret: true,
                     },
                 ],
-                expect: Some("Both slots show ● Saved.".to_string()),
                 status: StepStatus::Pending,
                 ..Step::default()
             },
             Step {
                 id: "verify-db-schema".to_string(),
-                title: "Verify local environment & session schema".to_string(),
+                short: Some("DB SCHEMA".to_string()),
+                title: "Verify Toolchain & auth_sessions Schema".to_string(),
                 action: Some(
-                    "Press x (or click ▶ Run) to execute the check inside stepwise, or click the SQL well to copy."
+                    "Trigger EXEC [x] or VERIFY [v]. Fault LED auto-routes diagnostics to OLED."
                         .to_string(),
                 ),
                 items: vec![
                     CopyItem {
                         kind: CopyKind::Command,
-                        label: Some("Check local toolchain".to_string()),
-                        content: "echo \"Ready on $(uname -s)/$(uname -m) at $(date -u +%H:%M:%SZ)\""
-                            .to_string(),
+                        label: Some("TOOLCHAIN CHECK".to_string()),
+                        content:
+                            "echo \"Ready on $(uname -s)/$(uname -m) at $(date -u +%H:%M:%SZ)\""
+                                .to_string(),
                     },
                     CopyItem {
                         kind: CopyKind::Query,
-                        label: Some("Inspect auth_sessions columns".to_string()),
-                        content: "SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'auth_sessions' ORDER BY ordinal_position;".to_string(),
+                        label: Some("SCHEMA QUERY".to_string()),
+                        content: "SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'auth_sessions';".to_string(),
                     },
                 ],
-                verify: Some("echo \"auth_sessions OK: id, user_id, provider, expires_at\"".to_string()),
-                expect: Some("Verify exits 0 and confirms id, user_id, provider, expires_at.".to_string()),
+                verify: Some(
+                    "echo \"auth_sessions OK: id, user_id, provider, expires_at\"".to_string(),
+                ),
                 status: StepStatus::Pending,
                 ..Step::default()
             },
             Step {
-                id: "handoff".to_string(),
-                title: "Hand off back to Claude".to_string(),
+                id: "live-auth".to_string(),
+                short: Some("LIVE AUTH".to_string()),
+                title: "End-to-End Sign-In Verification".to_string(),
                 action: Some(
-                    "Press S to send progress, or press m to message Claude from the OLED screen."
+                    "Launch /login and confirm session cookie + /dashboard redirect.".to_string(),
+                ),
+                urls: vec![UrlItem {
+                    label: Some("LOCAL LOGIN".to_string()),
+                    url: "http://localhost:3000/login".to_string(),
+                }],
+                verify: Some(
+                    "curl -sf http://localhost:3000/api/auth/providers | grep -q github"
                         .to_string(),
                 ),
-                expect: Some("Footplate confirms progress sent to Claude.".to_string()),
                 status: StepStatus::Pending,
                 ..Step::default()
             },
@@ -133,11 +119,19 @@ pub fn demo_guide() -> Guide {
         messages: Vec::new(),
     };
     guide.normalize();
-    guide.push_message(OledRole::Sys, None, "Loaded demo guide (4 steps).");
+    guide.push_message(
+        OledRole::Sys,
+        None,
+        "LINK OK // READ next.config.ts (PORT 3000) + auth/route.ts",
+    );
     guide.push_message(
         OledRole::Claude,
         Some("register-app".to_string()),
-        "Ready on port 3000. Trigger pads 1–4 above, press m to message me, or Tab to switch DECK / CO-OP / OLED.",
+        "READY ON PORT 3000. USE KEY-PADS [1]–[4] ON CH 01, OR TYPE \"use port 3001\" INTO THIS OLED TERMINAL TO REWIRE CALLBACKS LIVE.",
     );
     guide
 }
+
+/// Values the demo treats as already copied when it is first loaded, so the opening
+/// screen shows a live READY pad exactly like the hardware reference.
+pub const DEMO_PRECOPIED: &[(&str, &str)] = &[("register-app", "http://localhost:3000")];

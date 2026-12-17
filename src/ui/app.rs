@@ -6,7 +6,7 @@ use crate::model::{
 use crate::platform::{copy_to_clipboard, open_url};
 use crate::store::{Store, UiConfig};
 use crate::ui::runner::{
-    latest_failed_output, step_fault_code, CommandRunner, RunEvent, RunKind, RunTarget,
+    fault_code, latest_failed_output, step_fault_code, CommandRunner, RunEvent, RunKind, RunTarget,
     StepRuntimeOutputs,
 };
 use crate::ui::text::{apply_line_edit_key, truncate_display, truncate_mid};
@@ -230,7 +230,6 @@ pub enum HitAction {
     CancelHandoff,
     EditMissingInput,
     CycleTheme,
-    ToggleZen,
     ToggleHelp,
     OpenGuidePicker,
     SelectPickerGuide(usize),
@@ -366,7 +365,7 @@ impl App {
             (0, None, 0)
         };
 
-        Self {
+        let mut app = Self {
             store,
             theme_mode,
             theme,
@@ -414,6 +413,22 @@ impl App {
             oled_rect: Rect::default(),
             action_line_ranges: Vec::new(),
             should_quit: false,
+        };
+        app.seed_demo_copies();
+        app
+    }
+
+    /// The bundled demo opens with one pad already copied so the READY state is visible.
+    fn seed_demo_copies(&mut self) {
+        let Some(ref guide) = self.guide else {
+            return;
+        };
+        if guide.id != "demo-github-oauth" {
+            return;
+        }
+        for (step_id, value) in crate::demo::DEMO_PRECOPIED {
+            self.copied_values
+                .insert((step_id.to_string(), value.to_string()));
         }
     }
 
@@ -613,11 +628,11 @@ impl App {
                     guide.push_message(
                         OledRole::Sys,
                         Some(step_id),
-                        format!("Cancelled command on step {:02}.", step_idx + 1),
+                        format!("EXEC CANCELLED ON CH {:02}", step_idx + 1),
                     );
                 }
                 self.oled_follow = true;
-                self.set_toast("Command cancelled", ToastKind::Warn);
+                self.set_toast("EXEC CANCELLED", ToastKind::Warn);
                 continue;
             }
 
@@ -651,7 +666,7 @@ impl App {
                             guide.push_message(
                                 OledRole::Sys,
                                 Some(step_id.clone()),
-                                format!("Step {:02} verified (exit 0, {ms}ms).", step_idx + 1),
+                                format!("CH {:02} VERIFY PASS (0) // {ms}ms", step_idx + 1),
                             );
                             all_done = guide.all_finished();
                             if marked_done && all_done {
@@ -669,12 +684,14 @@ impl App {
                             let snippet = first_output_snippet(&ev.result);
                             let msg = if snippet.is_empty() {
                                 format!(
-                                    "Step {:02} verify failed (exit {code}). Press f to ask Claude to fix.",
+                                    "FAULT {} ON CH {:02} — PRESS [F] TO PATCH",
+                                    fault_code(code),
                                     step_idx + 1
                                 )
                             } else {
                                 format!(
-                                    "Step {:02} verify failed (exit {code}): {snippet}. Press f to ask Claude to fix.",
+                                    "FAULT {} ON CH {:02}: {snippet} — PRESS [F] TO PATCH",
+                                    fault_code(code),
                                     step_idx + 1
                                 )
                             };
@@ -686,16 +703,16 @@ impl App {
                     if code == 0 {
                         if all_done {
                             self.set_toast(
-                                format!("Step {:02} verified. All steps complete", step_idx + 1),
+                                format!("CH {:02} VERIFIED — ALL CHANNELS COMPLETE", step_idx + 1),
                                 ToastKind::Success,
                             );
                         } else if marked_done {
                             self.set_toast(
-                                format!("Step {:02} verified ({ms}ms)", step_idx + 1),
+                                format!("CH {:02} VERIFIED — LED GREEN", step_idx + 1),
                                 ToastKind::Success,
                             );
                         } else {
-                            self.set_toast(format!("Verify passed ({ms}ms)"), ToastKind::Success);
+                            self.set_toast(format!("VERIFY PASS ({ms}ms)"), ToastKind::Success);
                         }
                     } else {
                         if self.hw_mode == HwMode::Deck {
@@ -703,7 +720,7 @@ impl App {
                         }
                         self.set_toast(
                             format!(
-                                "Fault E{code} on step {:02}. Press f to ask Claude",
+                                "FAULT LED LIT ON CH {:02} — PRESS [F] TO PATCH",
                                 step_idx + 1
                             ),
                             ToastKind::Error,
@@ -719,12 +736,14 @@ impl App {
                             let snippet = first_output_snippet(&ev.result);
                             let msg = if snippet.is_empty() {
                                 format!(
-                                    "Step {:02} command failed (exit {code}). Press f to ask Claude to fix.",
+                                    "FAULT {} ON CH {:02} // {label} — PRESS [F] TO PATCH",
+                                    fault_code(code),
                                     step_idx + 1
                                 )
                             } else {
                                 format!(
-                                    "Step {:02} command failed (exit {code}): {snippet}. Press f to ask Claude to fix.",
+                                    "FAULT {} ON CH {:02} // {label}: {snippet} — PRESS [F] TO PATCH",
+                                    fault_code(code),
                                     step_idx + 1
                                 )
                             };
@@ -733,14 +752,17 @@ impl App {
                     }
                     self.persist_guide();
                     if code == 0 {
-                        self.set_toast(format!("{label} exited 0 ({ms}ms)"), ToastKind::Success);
+                        self.set_toast(format!("EXEC EXIT 0 ({ms}ms)"), ToastKind::Success);
                     } else {
                         if self.hw_mode == HwMode::Deck {
                             self.hw_mode = HwMode::Coop;
                         }
                         self.oled_follow = true;
                         self.set_toast(
-                            format!("{label} exited {code} ({ms}ms). Press f to ask Claude"),
+                            format!(
+                                "FAULT LED LIT ON CH {:02} — PRESS [F] TO PATCH",
+                                step_idx + 1
+                            ),
                             ToastKind::Error,
                         );
                     }
@@ -777,7 +799,7 @@ impl App {
                     let title = new_guide.title.clone();
                     self.switch_to_loaded_guide(new_guide);
                     self.last_sync_at = Some(Instant::now());
-                    self.set_toast(format!("Loaded: {title}"), ToastKind::Info);
+                    self.set_toast(format!("LOADED UNIT: {title}"), ToastKind::Info);
                     return;
                 }
             }
@@ -788,7 +810,7 @@ impl App {
                 let title = new_guide.title.clone();
                 self.switch_to_loaded_guide(new_guide);
                 self.last_sync_at = Some(Instant::now());
-                self.set_toast(format!("Loaded: {title}"), ToastKind::Info);
+                self.set_toast(format!("LOADED UNIT: {title}"), ToastKind::Info);
             }
             return;
         };
@@ -847,19 +869,19 @@ impl App {
 
                     if let Some(step_num) = reply_step {
                         self.set_toast(
-                            format!("Claude replied on step {:02}", step_num),
+                            format!("CLAUDE REPLIED ON CH {:02}", step_num),
                             ToastKind::Info,
                         );
                     } else if added_count > 0 {
                         self.set_toast(
                             format!(
-                                "Claude added {added_count} step{}",
-                                if added_count == 1 { "" } else { "s" }
+                                "CLAUDE ADDED {added_count} CHANNEL{}",
+                                if added_count == 1 { "" } else { "S" }
                             ),
                             ToastKind::Info,
                         );
                     } else {
-                        self.set_toast("Updated by Claude", ToastKind::Info);
+                        self.set_toast("UNIT UPDATED BY CLAUDE", ToastKind::Info);
                     }
                 }
             }
@@ -885,6 +907,7 @@ impl App {
         self.awaiting_agent_since = None;
         self.started_at = Instant::now();
         self.guide = Some(guide);
+        self.seed_demo_copies();
     }
 
     fn persist_guide(&mut self) {
@@ -895,7 +918,7 @@ impl App {
                     self.loaded_stamp = self.store.file_stamp(&guide.id);
                 }
                 Err(e) => {
-                    self.set_toast(format!("Save failed: {e}"), ToastKind::Error);
+                    self.set_toast(format!("SAVE FAILED: {e}"), ToastKind::Error);
                 }
             }
         }
@@ -1079,7 +1102,7 @@ impl App {
         let msg = self.oled_composer.text.trim().to_string();
         if msg.is_empty() {
             self.mode = Mode::Normal;
-            self.set_toast("Type a message for Claude first", ToastKind::Info);
+            self.set_toast("TYPE A MESSAGE FOR CLAUDE FIRST", ToastKind::Info);
             return;
         }
         self.oled_composer.clear();
@@ -1092,7 +1115,7 @@ impl App {
             KeyCode::Char('a') | KeyCode::Enter => self.approve_pending_handoff(),
             KeyCode::Char('d') | KeyCode::Esc => {
                 self.mode = Mode::Normal;
-                self.set_toast("Handoff cancelled", ToastKind::Warn);
+                self.set_toast("COMMIT ABORTED", ToastKind::Warn);
             }
             KeyCode::Char('i') => {
                 self.mode = Mode::Normal;
@@ -1131,7 +1154,7 @@ impl App {
         } else if self.current_step().is_some_and(|s| !s.inputs.is_empty()) {
             self.enter_insert_mode(Some(0));
         } else {
-            self.set_toast("All inputs are already filled", ToastKind::Info);
+            self.set_toast("ALL KEYS ALREADY LOADED", ToastKind::Info);
         }
     }
 
@@ -1300,10 +1323,10 @@ impl App {
             let total = self.guide.as_ref().map(|g| g.steps.len()).unwrap_or(0);
             if one_based >= 1 && one_based <= total {
                 self.select_step(one_based - 1);
-                self.set_toast(format!("Jumped to step {:02}", one_based), ToastKind::Info);
+                self.set_toast(format!("JUMPED TO CH {:02}", one_based), ToastKind::Info);
             } else {
                 self.set_toast(
-                    format!("Step {one_based} out of range (1..={total})"),
+                    format!("CH {one_based} OUT OF RANGE (1–{total})"),
                     ToastKind::Warn,
                 );
             }
@@ -1328,7 +1351,7 @@ impl App {
                 } else if let Some(m) = HwMode::from_name(arg) {
                     self.set_hw_mode(m);
                 } else {
-                    self.set_toast("Modes: deck, coop, oled", ToastKind::Warn);
+                    self.set_toast("MODES: DECK, COOP, OLED", ToastKind::Warn);
                 }
             }
             "done" | "d" => self.toggle_current_done(),
@@ -1368,7 +1391,7 @@ impl App {
                 } else if let Some(mode) = ThemeMode::from_name(arg) {
                     self.apply_theme(mode);
                 } else {
-                    self.set_toast("Faceplates: chalk, carbon, phosphor, ansi", ToastKind::Warn);
+                    self.set_toast("FACEPLATES: CHALK, CARBON, PHOSPHOR, ANSI", ToastKind::Warn);
                 }
             }
             "zen" | "z" => self.toggle_zen_mode(),
@@ -1380,7 +1403,7 @@ impl App {
             }
             _ => {
                 self.set_toast(
-                    format!("Unknown command :{cmd} (try :help, :theme, :mode, :verify)"),
+                    format!("UNKNOWN COMMAND :{cmd} — TRY :help :theme :mode :verify"),
                     ToastKind::Warn,
                 );
             }
@@ -1452,7 +1475,7 @@ impl App {
                         let _ = self.store.set_current(&chosen.id);
                         let title = chosen.title.clone();
                         self.switch_to_loaded_guide(chosen);
-                        self.set_toast(format!("Switched to: {title}"), ToastKind::Info);
+                        self.set_toast(format!("LOADED UNIT: {title}"), ToastKind::Info);
                     }
                 }
             }
@@ -1532,7 +1555,7 @@ impl App {
                         Some(HitAction::ApproveHandoff) => self.approve_pending_handoff(),
                         Some(HitAction::CancelHandoff) => {
                             self.mode = Mode::Normal;
-                            self.set_toast("Handoff cancelled", ToastKind::Warn);
+                            self.set_toast("COMMIT ABORTED", ToastKind::Warn);
                         }
                         Some(HitAction::EditMissingInput) => {
                             self.mode = Mode::Normal;
@@ -1653,14 +1676,13 @@ impl App {
             HitAction::ApproveHandoff => self.approve_pending_handoff(),
             HitAction::CancelHandoff => {
                 self.mode = Mode::Normal;
-                self.set_toast("Handoff cancelled", ToastKind::Warn);
+                self.set_toast("COMMIT ABORTED", ToastKind::Warn);
             }
             HitAction::EditMissingInput => {
                 self.mode = Mode::Normal;
                 self.jump_to_empty_input();
             }
             HitAction::CycleTheme => self.cycle_theme(),
-            HitAction::ToggleZen => self.toggle_zen_mode(),
             HitAction::ToggleHelp => {
                 if self.mode == Mode::Help {
                     self.mode = Mode::Normal;
@@ -1677,7 +1699,7 @@ impl App {
                         let _ = self.store.set_current(&chosen.id);
                         let title = chosen.title.clone();
                         self.switch_to_loaded_guide(chosen);
-                        self.set_toast(format!("Switched to: {title}"), ToastKind::Info);
+                        self.set_toast(format!("LOADED UNIT: {title}"), ToastKind::Info);
                     }
                 }
             }
@@ -1706,12 +1728,15 @@ impl App {
             }
         }
         self.save_ui_config();
-        self.set_toast(format!("Mode: {}", mode.label()), ToastKind::Info);
+        self.set_toast(
+            format!("MODE: {}", mode.label().to_uppercase()),
+            ToastKind::Info,
+        );
     }
 
     fn focus_oled_composer(&mut self) {
         if self.guide.is_none() {
-            self.set_toast("No active guide", ToastKind::Warn);
+            self.set_toast("NO ACTIVE GUIDE", ToastKind::Warn);
             return;
         }
         if self.hw_mode == HwMode::Deck {
@@ -1920,7 +1945,7 @@ impl App {
         self.theme = Theme::from_mode(resolved);
         self.save_ui_config();
         self.set_toast(
-            format!("Faceplate: {}", resolved.display_name()),
+            format!("FACEPLATE: {}", resolved.plate_name()),
             ToastKind::Info,
         );
     }
@@ -1933,9 +1958,9 @@ impl App {
             } else {
                 Focus::Deck
             };
-            self.set_toast("Zen mode on (press z to restore channels)", ToastKind::Info);
+            self.set_toast("ZEN MODE — [Z] RESTORES PATCHBAY", ToastKind::Info);
         } else {
-            self.set_toast("Channel strip restored", ToastKind::Info);
+            self.set_toast("PATCHBAY RESTORED", ToastKind::Info);
         }
     }
 
@@ -1971,7 +1996,7 @@ impl App {
             guide.push_message(
                 OledRole::Sys,
                 Some(step_id),
-                format!("All {} steps complete.", guide.steps.len()),
+                format!("ALL {} CHANNELS COMPLETE", guide.steps.len()),
             );
         }
 
@@ -1979,16 +2004,13 @@ impl App {
 
         if all_done {
             self.set_toast(
-                "All steps complete. Press S to hand off to Claude",
+                "ALL CHANNELS COMPLETE — PRESS [S] TO HAND OFF TO CLAUDE",
                 ToastKind::Success,
             );
         } else if next_status == StepStatus::Done {
-            self.set_toast(
-                format!("Step {:02} marked done", step_num),
-                ToastKind::Success,
-            );
+            self.set_toast(format!("CH {:02} COMPLETE", step_num), ToastKind::Success);
         } else {
-            self.set_toast(format!("Step {:02} reopened", step_num), ToastKind::Info);
+            self.set_toast(format!("CH {:02} REOPENED", step_num), ToastKind::Info);
         }
     }
 
@@ -2014,9 +2036,9 @@ impl App {
 
         self.set_toast(
             if next_status == StepStatus::Skipped {
-                format!("Step {:02} skipped", step_num)
+                format!("CH {:02} SKIPPED", step_num)
             } else {
-                format!("Step {:02} reopened", step_num)
+                format!("CH {:02} REOPENED", step_num)
             },
             ToastKind::Info,
         );
@@ -2024,7 +2046,7 @@ impl App {
 
     fn undo_last(&mut self) {
         let Some((idx, prev_status)) = self.undo_stack.pop() else {
-            self.set_toast("Nothing to undo", ToastKind::Warn);
+            self.set_toast("NOTHING TO UNDO", ToastKind::Warn);
             return;
         };
         let Some(ref mut guide) = self.guide else {
@@ -2034,7 +2056,11 @@ impl App {
             step.status = prev_status;
             self.persist_guide();
             self.set_toast(
-                format!("Restored step {:02} to {}", idx + 1, prev_status),
+                format!(
+                    "CH {:02} RESTORED TO {}",
+                    idx + 1,
+                    prev_status.to_string().to_uppercase()
+                ),
                 ToastKind::Info,
             );
         }
@@ -2099,10 +2125,10 @@ impl App {
             self.awaiting_agent_since = Some(Instant::now());
             self.oled_follow = true;
             self.persist_guide();
-            self.set_toast("Marked blocked and alerted Claude", ToastKind::Warn);
+            self.set_toast("BLOCKED LED LIT — CLAUDE ALERTED", ToastKind::Warn);
         } else {
             self.persist_guide();
-            self.set_toast("Note saved", ToastKind::Success);
+            self.set_toast("NOTE STORED", ToastKind::Success);
         }
     }
 
@@ -2112,7 +2138,7 @@ impl App {
         };
         if step.inputs.is_empty() {
             self.set_toast(
-                "No inputs on this channel (press n for note or m to message Claude)",
+                "NO KEY INPUTS ON THIS CHANNEL — [N] NOTE  [M] MESSAGE CLAUDE",
                 ToastKind::Info,
             );
             return;
@@ -2154,14 +2180,22 @@ impl App {
             Some(buffer)
         };
         let all_filled = step.inputs.iter().all(|i| i.has_value());
+        let target = step
+            .target
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| "VALUES".to_string());
         self.persist_guide();
         if all_filled {
             self.set_toast(
-                format!("Saved {label}. Press S to send to Claude"),
+                format!("KEYS LOADED — PRESS [S] TO COMMIT {target}"),
                 ToastKind::Success,
             );
         } else {
-            self.set_toast(format!("Saved {label}"), ToastKind::Success);
+            self.set_toast(
+                format!("{} STORED", label.to_uppercase()),
+                ToastKind::Success,
+            );
         }
     }
 
@@ -2246,7 +2280,7 @@ impl App {
             self.run_step_verify();
             return;
         }
-        self.set_toast("No runnable command on this channel", ToastKind::Warn);
+        self.set_toast("NO EXEC ON THIS CHANNEL", ToastKind::Warn);
     }
 
     fn run_step_verify(&mut self) {
@@ -2255,7 +2289,7 @@ impl App {
             .and_then(|s| s.verify.clone().map(|v| (s.id.clone(), v)))
         else {
             self.set_toast(
-                "No verify check on this channel (press x to run a command)",
+                "NO VERIFY UNIT ON THIS CHANNEL — [X] TO EXEC",
                 ToastKind::Info,
             );
             return;
@@ -2267,12 +2301,9 @@ impl App {
             command: verify_cmd,
         };
         if self.runner.start(target, cwd, 15).is_some() {
-            self.set_toast("Running verify check… (Esc to cancel)", ToastKind::Info);
+            self.set_toast("VERIFY RUNNING… [ESC] TO CANCEL", ToastKind::Info);
         } else {
-            self.set_toast(
-                "Another command is already running (Esc to cancel)",
-                ToastKind::Warn,
-            );
+            self.set_toast("EXEC BUSY — [ESC] TO CANCEL", ToastKind::Warn);
         }
     }
 
@@ -2290,20 +2321,20 @@ impl App {
             command: command.to_string(),
         };
         if self.runner.start(target, cwd, 15).is_some() {
-            self.set_toast(format!("Running {label}… (Esc to cancel)"), ToastKind::Info);
-        } else {
             self.set_toast(
-                "Another command is already running (Esc to cancel)",
-                ToastKind::Warn,
+                format!("EXEC {}… [ESC] TO CANCEL", label.to_uppercase()),
+                ToastKind::Info,
             );
+        } else {
+            self.set_toast("EXEC BUSY — [ESC] TO CANCEL", ToastKind::Warn);
         }
     }
 
     fn cancel_active_run(&mut self) {
         if self.runner.cancel_active() {
-            self.set_toast("Cancelling running command…", ToastKind::Warn);
+            self.set_toast("CANCELLING EXEC…", ToastKind::Warn);
         } else {
-            self.set_toast("No command is currently running", ToastKind::Info);
+            self.set_toast("NO EXEC RUNNING", ToastKind::Info);
         }
     }
 
@@ -2324,14 +2355,14 @@ impl App {
             if let Some(other_num) = other_fault {
                 self.set_toast(
                     format!(
-                        "No fault on step {:02} (active fault on step {:02})",
+                        "NO FAULT ON CH {:02} (FAULT LIT ON CH {:02})",
                         self.selected_step + 1,
                         other_num
                     ),
                     ToastKind::Info,
                 );
             } else {
-                self.set_toast("No failed output on this channel", ToastKind::Info);
+                self.set_toast("NO FAULT ON THIS CHANNEL", ToastKind::Info);
             }
             return;
         };
@@ -2342,7 +2373,7 @@ impl App {
         let snippet = first_output_snippet(&res);
         let msg = if snippet.is_empty() {
             format!(
-                "Diagnose step {:02} ({}) exit {}: {}",
+                "DIAGNOSE CH {:02} ({}) EXIT {}: {}",
                 self.selected_step + 1,
                 step.title,
                 res.exit_code,
@@ -2350,7 +2381,7 @@ impl App {
             )
         } else {
             format!(
-                "Diagnose step {:02} ({}) exit {}: {} ({})",
+                "DIAGNOSE CH {:02} ({}) EXIT {}: {} // {}",
                 self.selected_step + 1,
                 step.title,
                 res.exit_code,
@@ -2358,8 +2389,14 @@ impl App {
                 truncate_display(&snippet, 120)
             )
         };
-        self.commit_handoff_with_reason(Some(msg), Some(HandoffReason::Blocked));
-        self.set_toast("Sent fault diagnostics to Claude", ToastKind::Info);
+        // Claude gets the full diagnostics; the OLED log shows the terse hardware echo.
+        let echo = format!(
+            "DIAGNOSE CH {:02} EXIT {}",
+            self.selected_step + 1,
+            res.exit_code
+        );
+        self.commit_handoff_with_reason(Some(msg), Some(HandoffReason::Blocked), Some(echo));
+        self.set_toast("FAULT DIAGNOSTICS SENT TO CLAUDE", ToastKind::Info);
     }
 
     fn open_focused_or_first_url(&mut self) {
@@ -2378,7 +2415,7 @@ impl App {
                 return;
             }
         }
-        self.set_toast("No URL on this channel", ToastKind::Warn);
+        self.set_toast("NO URL ON THIS CHANNEL", ToastKind::Warn);
     }
 
     fn copy_focused_or_first_item(&mut self) {
@@ -2435,7 +2472,7 @@ impl App {
                 ActionItem::Input { .. } => {}
             }
         }
-        self.set_toast("Nothing to copy on this channel", ToastKind::Warn);
+        self.set_toast("NOTHING TO COPY ON THIS CHANNEL", ToastKind::Warn);
     }
 
     fn copy_full_step(&mut self) {
@@ -2448,7 +2485,7 @@ impl App {
 
     fn export_guide_markdown(&mut self) {
         let Some(ref guide) = self.guide else {
-            self.set_toast("No active guide to export", ToastKind::Warn);
+            self.set_toast("NO ACTIVE GUIDE TO EXPORT", ToastKind::Warn);
             return;
         };
         let md = guide.format_export_markdown();
@@ -2462,12 +2499,9 @@ impl App {
                 if let Some(sid) = step_id {
                     self.opened_urls.insert((sid, url.to_string()));
                 }
-                self.set_toast(
-                    format!("Opened {label} ({})", truncate_mid(url, 36)),
-                    ToastKind::Info,
-                );
+                self.set_toast(format!("OPENED {}", label.to_uppercase()), ToastKind::Info);
             }
-            Err(e) => self.set_toast(format!("{e}. Press y to copy URL"), ToastKind::Error),
+            Err(e) => self.set_toast(format!("{e} — [Y] TO COPY URL"), ToastKind::Error),
         }
     }
 
@@ -2479,7 +2513,12 @@ impl App {
                     self.copied_values.insert((sid, text.to_string()));
                 }
                 self.copied_flash = Some((text.to_string(), Instant::now()));
-                self.set_toast(format!("Copied {label} ({method})"), ToastKind::Success);
+                let toast = if method == "osc52" {
+                    format!("COPIED {} (OSC 52)", label.to_uppercase())
+                } else {
+                    format!("COPIED {}", label.to_uppercase())
+                };
+                self.set_toast(toast, ToastKind::Success);
             }
             Err(e) => self.set_toast(e, ToastKind::Error),
         }
@@ -2487,13 +2526,15 @@ impl App {
 
     fn request_handoff(&mut self) {
         let Some(ref guide) = self.guide else {
-            self.set_toast("No active guide", ToastKind::Warn);
+            self.set_toast("NO ACTIVE GUIDE", ToastKind::Warn);
             return;
         };
 
         let mut preview_lines = Vec::new();
         let mut missing_inputs_count = 0usize;
+        let mut targets: Vec<String> = Vec::new();
         for step in &guide.steps {
+            let mut step_has_value = false;
             for inp in &step.inputs {
                 if let Some(val) = inp.value.as_deref().filter(|v| !v.trim().is_empty()) {
                     let shown = if inp.secret {
@@ -2501,9 +2542,22 @@ impl App {
                     } else {
                         val.to_string()
                     };
-                    preview_lines.push(format!("+ {} = {shown}", inp.key));
+                    preview_lines.push(format!("+ {}={shown}", inp.key));
+                    step_has_value = true;
                 } else {
                     missing_inputs_count += 1;
+                }
+            }
+            if step_has_value {
+                let target = step
+                    .target
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or("Claude")
+                    .to_string();
+                if !targets.contains(&target) {
+                    targets.push(target);
                 }
             }
         }
@@ -2513,11 +2567,15 @@ impl App {
                 self.hw_mode = HwMode::Coop;
             }
             self.oled_follow = true;
-            let count = preview_lines.len();
             let step_id = guide.steps.get(self.selected_step).map(|s| s.id.clone());
+            let target_label = if targets.len() == 1 {
+                targets.remove(0)
+            } else {
+                "Claude".to_string()
+            };
             self.mode = Mode::ConfirmHandoff(PendingHandoff {
                 step_id,
-                target_label: format!("{count} input value{}", if count == 1 { "" } else { "s" }),
+                target_label,
                 preview_lines,
                 missing_inputs_count,
                 custom_message: None,
@@ -2529,16 +2587,19 @@ impl App {
     }
 
     fn commit_handoff(&mut self, custom_message: Option<String>) {
-        self.commit_handoff_with_reason(custom_message, None);
+        self.commit_handoff_with_reason(custom_message, None, None);
     }
 
+    /// Records a handoff for Claude. `oled_echo`, when set, replaces the custom message in the
+    /// OLED log (Claude still receives the full custom message).
     fn commit_handoff_with_reason(
         &mut self,
         custom_message: Option<String>,
         reason_override: Option<HandoffReason>,
+        oled_echo: Option<String>,
     ) {
         let Some(ref mut guide) = self.guide else {
-            self.set_toast("No active guide", ToastKind::Warn);
+            self.set_toast("NO ACTIVE GUIDE", ToastKind::Warn);
             return;
         };
         let (done, total) = guide.progress();
@@ -2580,21 +2641,23 @@ impl App {
         });
 
         if let Some(msg) = custom_message {
-            guide.push_message(OledRole::User, step_id, msg);
+            guide.push_message(OledRole::User, step_id, oled_echo.unwrap_or(msg));
         } else if filled_inputs > 0 {
-            guide.push_message(
-                OledRole::Sys,
-                step_id,
-                format!(
-                    "Sent progress ({done}/{total}) and {filled_inputs} input value{} to Claude.",
-                    if filled_inputs == 1 { "" } else { "s" }
+            let plural = if filled_inputs == 1 { "" } else { "S" };
+            let text = match staged_target(guide) {
+                Some(target) => format!(
+                    "COMMIT OK // SENT {filled_inputs} VALUE{plural} FOR {target} TO CLAUDE"
                 ),
-            );
+                None => format!(
+                    "COMMIT OK // SENT {filled_inputs} VALUE{plural} + PROGRESS {done}/{total} TO CLAUDE"
+                ),
+            };
+            guide.push_message(OledRole::Sys, step_id, text);
         } else {
             guide.push_message(
                 OledRole::Sys,
                 step_id,
-                format!("Sent progress ({done}/{total}) to Claude."),
+                format!("TX OK // PROGRESS {done}/{total} SENT TO CLAUDE"),
             );
         }
 
@@ -2603,10 +2666,12 @@ impl App {
         self.persist_guide();
 
         if has_custom {
-            self.set_toast("Message sent to Claude", ToastKind::Success);
+            self.set_toast("TX OK — MESSAGE SENT TO CLAUDE", ToastKind::Success);
+        } else if filled_inputs > 0 {
+            self.set_toast("COMMIT OK — VALUES SENT TO CLAUDE", ToastKind::Success);
         } else {
             self.set_toast(
-                format!("Sent progress to Claude ({done}/{total})"),
+                format!("TX OK — PROGRESS {done}/{total} SENT TO CLAUDE"),
                 ToastKind::Success,
             );
         }
@@ -2624,7 +2689,7 @@ impl App {
     fn cycle_guide(&mut self, delta: isize) {
         let guides = self.store.list_guides().unwrap_or_default();
         if guides.len() <= 1 {
-            self.set_toast("No other guides loaded", ToastKind::Info);
+            self.set_toast("NO OTHER GUIDES LOADED", ToastKind::Info);
             return;
         }
         let cur = self
@@ -2638,18 +2703,18 @@ impl App {
         let _ = self.store.set_current(&chosen.id);
         let title = chosen.title.clone();
         self.switch_to_loaded_guide(chosen);
-        self.set_toast(format!("Switched to: {title}"), ToastKind::Info);
+        self.set_toast(format!("LOADED UNIT: {title}"), ToastKind::Info);
     }
 
     fn load_demo_guide(&mut self) {
         let mut guide = demo_guide();
         if let Err(e) = self.store.save_new_or_replace(&mut guide) {
-            self.set_toast(format!("Failed to save demo: {e}"), ToastKind::Error);
+            self.set_toast(format!("DEMO SAVE FAILED: {e}"), ToastKind::Error);
             return;
         }
         let _ = self.store.set_current(&guide.id);
         self.switch_to_loaded_guide(guide);
-        self.set_toast("Loaded demo guide", ToastKind::Success);
+        self.set_toast("DEMO UNIT LOADED", ToastKind::Success);
     }
 }
 
@@ -2683,6 +2748,28 @@ fn hydrate_step_output(step: &Step, map: &mut HashMap<String, StepRuntimeOutputs
     } else {
         rt.latest_run = Some(out.clone());
         rt.latest_is_verify = false;
+    }
+}
+
+/// The single file target (e.g. `.env.local`) that every step with filled inputs writes to.
+fn staged_target(guide: &Guide) -> Option<String> {
+    let mut targets: Vec<&str> = Vec::new();
+    for step in &guide.steps {
+        if step.inputs.iter().any(|i| i.has_value()) {
+            let t = step
+                .target
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())?;
+            if !targets.contains(&t) {
+                targets.push(t);
+            }
+        }
+    }
+    if targets.len() == 1 {
+        Some(targets[0].to_string())
+    } else {
+        None
     }
 }
 

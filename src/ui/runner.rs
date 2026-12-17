@@ -182,8 +182,9 @@ impl StepRuntimeOutputs {
 
 /// Returns the latest failing `CommandResult` representing a live fault on this step, if any.
 /// Finished steps (`Done` or `Skipped`) never report an active fault.
-/// When runtime runs exist, the most recent run wins so a later passing run clears older
-/// faults and a later failing command is never masked by an older passing verify.
+/// When runtime runs exist, a failing latest run always wins, so a later failing command is
+/// never masked by an older passing verify. A failing verify keeps the fault LED lit through
+/// later passing commands until the verify itself passes.
 pub fn latest_failed_output<'a>(
     step: &'a Step,
     runtime: Option<&'a StepRuntimeOutputs>,
@@ -193,7 +194,11 @@ pub fn latest_failed_output<'a>(
     }
     if let Some(rt) = runtime {
         if let Some(ref latest) = rt.latest_run {
-            return (latest.exit_code != 0).then_some(latest);
+            if latest.exit_code != 0 {
+                return Some(latest);
+            }
+            // A failing verify keeps the fault LED lit until the verify itself passes.
+            return rt.verify_output.as_ref().filter(|vo| vo.exit_code != 0);
         }
         if let Some(ref vo) = rt.verify_output {
             return (vo.exit_code != 0).then_some(vo);
@@ -205,6 +210,15 @@ pub fn latest_failed_output<'a>(
         }
     }
     None
+}
+
+/// Hardware-style fault code for an exit status (`1` → `E01`).
+pub fn fault_code(exit: i32) -> String {
+    if (0..100).contains(&exit) {
+        format!("E{exit:02}")
+    } else {
+        format!("E{exit}")
+    }
 }
 
 /// Returns the non-zero exit code representing a live fault on this step, if any.
@@ -312,5 +326,45 @@ mod tests {
             "timeout took {:?}",
             t0.elapsed()
         );
+    }
+
+    fn result(exit_code: i32) -> CommandResult {
+        CommandResult {
+            command: "check".to_string(),
+            exit_code,
+            stdout: String::new(),
+            stderr: if exit_code == 0 {
+                String::new()
+            } else {
+                "boom".to_string()
+            },
+            duration_ms: 1,
+            ran_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn failing_verify_stays_lit_until_verify_passes() {
+        let step = Step {
+            id: "verify-db-schema".to_string(),
+            ..Step::default()
+        };
+        let mut rt = StepRuntimeOutputs::default();
+        rt.record_verify(result(1));
+        assert_eq!(step_fault_code(&step, Some(&rt)), Some(1));
+
+        // A passing EXEC (the "patch") does not clear a failing verify...
+        rt.record_block(0, result(0));
+        assert_eq!(step_fault_code(&step, Some(&rt)), Some(1));
+
+        // ...a failing EXEC takes over the LED...
+        rt.record_block(0, result(2));
+        assert_eq!(step_fault_code(&step, Some(&rt)), Some(2));
+
+        // ...and only a passing verify clears it.
+        rt.record_verify(result(0));
+        assert_eq!(step_fault_code(&step, Some(&rt)), None);
+        assert_eq!(fault_code(1), "E01");
+        assert_eq!(fault_code(127), "E127");
     }
 }

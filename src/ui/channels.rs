@@ -1,16 +1,23 @@
+//! Patchbay channel strip: one tactile card per step plus the recessed OLED stopwatch.
+
 use crate::model::{CopyKind, Step, StepStatus};
-use crate::ui::app::{App, Focus, HitAction, HitRegion};
-use crate::ui::runner::step_fault_code;
-use crate::ui::text::{
-    draw_box_lip_row, draw_box_top_row, draw_heavy_box_bot_row, draw_heavy_box_top_row,
-    draw_heavy_rule_row, fill_rect, register_line_hits, render_block_clock, render_scope_wave,
-    truncate_display, LineBuilder,
+use crate::ui::app::{App, Focus, HitAction, HitRegion, Mode};
+use crate::ui::hw::{
+    bg, bold, fg_bg, hrun, mix, put, put_str, text_w, BOTTOM_HAIRLINE, KEY_SHADOW, LEFT_HAIRLINE,
+    RIGHT_HAIRLINE, TOP_HAIRLINE,
 };
+use crate::ui::runner::step_fault_code;
+use crate::ui::text::{fill_rect, render_block_clock, render_scope_wave, truncate_display};
+use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::widgets::Paragraph;
+use ratatui::style::Color;
 use ratatui::Frame;
-use unicode_width::UnicodeWidthStr;
+
+/// Meter glyphs: a lit bar and an unlit stub. Half-width blocks keep neighbouring bars visibly
+/// separated, like the letter-spaced `█▄▄` meter of the reference faceplate.
+const BAR_LIT: &str = "▌";
+const BAR_UNLIT: &str = "▖";
+const MAX_BARS: usize = 6;
 
 #[derive(Debug, Clone)]
 pub struct ChannelTelemetry {
@@ -18,18 +25,39 @@ pub struct ChannelTelemetry {
     pub filled: usize,
     pub total: usize,
     pub is_fault: bool,
-    pub is_ok: bool,
     pub is_warn: bool,
     pub is_skipped: bool,
 }
 
-fn partial_bars(done: usize, total: usize) -> usize {
-    if total == 0 || done == 0 {
-        0
-    } else if done >= total {
-        3
-    } else {
-        (done * 3).div_ceil(total).clamp(1, 2)
+impl ChannelTelemetry {
+    fn new(label: impl Into<String>, filled: usize, total: usize) -> Self {
+        Self {
+            label: label.into(),
+            filled,
+            total,
+            is_fault: false,
+            is_warn: false,
+            is_skipped: false,
+        }
+    }
+
+    /// (lit, unlit) bar counts, scaled down when a step has many pads.
+    pub fn bars(&self) -> (usize, usize) {
+        let total = self.total.max(1);
+        if total <= MAX_BARS {
+            let lit = self.filled.min(total);
+            return (lit, total - lit);
+        }
+        let lit = if self.filled == 0 {
+            0
+        } else if self.filled >= total {
+            MAX_BARS
+        } else {
+            (self.filled * MAX_BARS)
+                .div_ceil(total)
+                .clamp(1, MAX_BARS - 1)
+        };
+        (lit, MAX_BARS - lit)
     }
 }
 
@@ -37,13 +65,8 @@ pub fn compute_channel_telemetry(app: &App, step: &Step) -> ChannelTelemetry {
     let rt = app.step_outputs.get(&step.id);
     if let Some(code) = step_fault_code(step, rt) {
         return ChannelTelemetry {
-            label: format!("Fault E{code}"),
-            filled: 0,
-            total: 3,
             is_fault: true,
-            is_ok: false,
-            is_warn: false,
-            is_skipped: false,
+            ..ChannelTelemetry::new(format!("FAULT {code}"), 0, 3)
         };
     }
 
@@ -53,58 +76,26 @@ pub fn compute_channel_telemetry(app: &App, step: &Step) -> ChannelTelemetry {
         .is_some_and(|run| run.target.step_id == step.id)
     {
         return ChannelTelemetry {
-            label: "Running".to_string(),
-            filled: 1,
-            total: 3,
-            is_fault: false,
-            is_ok: false,
             is_warn: true,
-            is_skipped: false,
+            ..ChannelTelemetry::new("EXEC", 1, 3)
         };
     }
 
     if step.status == StepStatus::Blocked {
         return ChannelTelemetry {
-            label: "Blocked".to_string(),
-            filled: 0,
-            total: 3,
-            is_fault: false,
-            is_ok: false,
             is_warn: true,
-            is_skipped: false,
-        };
-    }
-
-    if step.status == StepStatus::Done {
-        let verified = rt
-            .and_then(|r| r.verify_output.as_ref())
-            .is_some_and(|o| o.exit_code == 0);
-        return ChannelTelemetry {
-            label: if verified {
-                "Verified".to_string()
-            } else {
-                "Done".to_string()
-            },
-            filled: 3,
-            total: 3,
-            is_fault: false,
-            is_ok: true,
-            is_warn: false,
-            is_skipped: false,
+            ..ChannelTelemetry::new("BLOCKED", 0, 3)
         };
     }
 
     if step.status == StepStatus::Skipped {
         return ChannelTelemetry {
-            label: "Skipped".to_string(),
-            filled: 0,
-            total: 3,
-            is_fault: false,
-            is_ok: false,
-            is_warn: false,
             is_skipped: true,
+            ..ChannelTelemetry::new("SKIPPED", 0, 3)
         };
     }
+
+    let done = step.status == StepStatus::Done;
 
     if !step.fields.is_empty() {
         let copied = step
@@ -114,13 +105,7 @@ pub fn compute_channel_telemetry(app: &App, step: &Step) -> ChannelTelemetry {
             .count();
         let total = step.fields.len();
         return ChannelTelemetry {
-            label: format!("{copied}/{total} copied"),
-            filled: partial_bars(copied, total),
-            total: 3,
-            is_fault: false,
-            is_ok: copied == total,
-            is_warn: false,
-            is_skipped: false,
+            ..ChannelTelemetry::new(format!("{copied}/{total} CPY"), copied, total)
         };
     }
 
@@ -128,13 +113,22 @@ pub fn compute_channel_telemetry(app: &App, step: &Step) -> ChannelTelemetry {
         let saved = step.inputs.iter().filter(|i| i.has_value()).count();
         let total = step.inputs.len();
         return ChannelTelemetry {
-            label: format!("{saved}/{total} saved"),
-            filled: partial_bars(saved, total),
-            total: 3,
-            is_fault: false,
-            is_ok: saved == total,
-            is_warn: false,
-            is_skipped: false,
+            ..ChannelTelemetry::new(format!("{saved}/{total} KEY"), saved, total)
+        };
+    }
+
+    let verified = rt
+        .and_then(|r| r.verify_output.as_ref())
+        .is_some_and(|o| o.exit_code == 0);
+    if verified {
+        return ChannelTelemetry {
+            ..ChannelTelemetry::new("PASS 0", 3, 3)
+        };
+    }
+
+    if done {
+        return ChannelTelemetry {
+            ..ChannelTelemetry::new("PASS", 3, 3)
         };
     }
 
@@ -149,29 +143,13 @@ pub fn compute_channel_telemetry(app: &App, step: &Step) -> ChannelTelemetry {
                     || app.is_value_copied(&step.id, &it.content)
             })
             .count();
-        let total = step.items.len();
-        let unit = if has_cmd { "run" } else { "ops" };
-        return ChannelTelemetry {
-            label: format!("{completed}/{total} {unit}"),
-            filled: partial_bars(completed, total),
-            total: 3,
-            is_fault: false,
-            is_ok: completed == total,
-            is_warn: false,
-            is_skipped: false,
-        };
-    }
-
-    if step.verify.is_some() {
-        return ChannelTelemetry {
-            label: "Verify".to_string(),
-            filled: 0,
-            total: 3,
-            is_fault: false,
-            is_ok: false,
-            is_warn: false,
-            is_skipped: false,
-        };
+        if completed > 0 {
+            let total = step.items.len();
+            let unit = if has_cmd { "RUN" } else { "OPS" };
+            return ChannelTelemetry {
+                ..ChannelTelemetry::new(format!("{completed}/{total} {unit}"), completed, total)
+            };
+        }
     }
 
     if !step.urls.is_empty() {
@@ -182,73 +160,205 @@ pub fn compute_channel_telemetry(app: &App, step: &Step) -> ChannelTelemetry {
                 app.is_url_opened(&step.id, &u.url) || app.is_value_copied(&step.id, &u.url)
             })
             .count();
-        let total = step.urls.len();
-        return ChannelTelemetry {
-            label: format!("{opened}/{total} open"),
-            filled: partial_bars(opened, total),
-            total: 3,
-            is_fault: false,
-            is_ok: opened == total,
-            is_warn: false,
-            is_skipped: false,
-        };
+        if opened > 0 {
+            let total = step.urls.len();
+            return ChannelTelemetry {
+                ..ChannelTelemetry::new(format!("{opened}/{total} OPN"), opened, total)
+            };
+        }
     }
 
     if app.unread_agent_steps.contains(&step.id) {
-        return ChannelTelemetry {
-            label: "New reply".to_string(),
-            filled: 1,
-            total: 3,
-            is_fault: false,
-            is_ok: false,
-            is_warn: false,
-            is_skipped: false,
-        };
+        return ChannelTelemetry::new("NEW REPLY", 1, 3);
     }
 
-    ChannelTelemetry {
-        label: "Standby".to_string(),
-        filled: 0,
-        total: 3,
-        is_fault: false,
-        is_ok: false,
-        is_warn: false,
-        is_skipped: false,
+    ChannelTelemetry::new("STANDBY", 0, 3)
+}
+
+/// Stopwatch status lamp: EXEC while a command runs, AI TX while waiting on Claude, else IDLE.
+fn oled_status(app: &App) -> (&'static str, Color, bool) {
+    let t = app.theme;
+    if app.runner.is_running() {
+        ("EXEC", t.accent_oled, true)
+    } else if app.awaiting_agent_since.is_some() {
+        ("AI TX", t.led_ok, true)
+    } else {
+        ("IDLE", t.oled_muted, false)
     }
 }
 
-fn oled_status(app: &App) -> (&'static str, Color, bool, bool) {
-    let t = app.theme;
-    if app.runner.is_running() {
-        ("EXEC", t.accent_oled, true, false)
-    } else if app.any_step_fault() {
-        ("FAULT", t.led_err, false, true)
-    } else if app.awaiting_agent_since.is_some() {
-        ("SYNC", t.led_ok, true, false)
+/// Horizontal geometry of the cards inside the strip.
+#[derive(Clone, Copy)]
+struct StripGeom {
+    side_l: u16,
+    fill_x: u16,
+    fill_w: u16,
+    side_r: u16,
+}
+
+impl StripGeom {
+    fn new(area: Rect) -> Self {
+        // col 0 padding | col 1 left hairline | fill | right hairline | padding | bezel
+        let side_l = area.x + 1;
+        let fill_x = area.x + 2;
+        let side_r = area.x + area.width.saturating_sub(3);
+        Self {
+            side_l,
+            fill_x,
+            fill_w: side_r.saturating_sub(fill_x),
+            side_r,
+        }
+    }
+
+    fn hit_rect(&self, y: u16, h: u16) -> Rect {
+        Rect::new(self.side_l, y, self.side_r - self.side_l + 1, h)
+    }
+
+    /// Paints `rows` fill rows with the side hairlines just outside the fill.
+    fn fill_rows(
+        &self,
+        buf: &mut Buffer,
+        y: u16,
+        rows: u16,
+        fill: Color,
+        border: Color,
+        outside: Color,
+    ) {
+        for r in 0..rows {
+            hrun(buf, self.fill_x, y + r, self.fill_w, " ", bg(fill));
+            put(
+                buf,
+                self.side_l,
+                y + r,
+                RIGHT_HAIRLINE,
+                fg_bg(border, outside),
+            );
+            put(
+                buf,
+                self.side_r,
+                y + r,
+                LEFT_HAIRLINE,
+                fg_bg(border, outside),
+            );
+        }
+    }
+}
+
+/// Card frame style: `Tall` spends a padding row on each edge (top hairline, bottom key
+/// shadow); `Compact` draws its top hairline in the gap row above and keeps only the shadow row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CardStyle {
+    Tall,
+    Compact,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum WatchStyle {
+    Full,
+    Medium,
+    Small,
+    Hidden,
+}
+
+struct StripPlan {
+    card: CardStyle,
+    card_gap: u16,
+    watch: WatchStyle,
+}
+
+impl StripPlan {
+    /// Rows a card occupies (including its frame rows, excluding the gap).
+    fn card_rows(&self) -> u16 {
+        match self.card {
+            CardStyle::Tall => 5,
+            CardStyle::Compact => 4,
+        }
+    }
+
+    /// Rows the stopwatch block needs at the bottom of the strip (including its frame rows,
+    /// the bottom padding row and the separating row above it).
+    fn watch_rows(&self) -> u16 {
+        match self.watch {
+            WatchStyle::Full => 7 + 1 + 1,
+            WatchStyle::Medium => 1 + 5 + 1,
+            WatchStyle::Small => 1 + 1 + 1,
+            WatchStyle::Hidden => 0,
+        }
+    }
+
+    /// Rows needed to show `n` cards from the list top.
+    fn list_rows(&self, n: u16) -> u16 {
+        if n == 0 {
+            return 0;
+        }
+        match self.card {
+            CardStyle::Tall => n * 5 + (n - 1) * self.card_gap,
+            // The first card's top hairline row plus 5 rows per card (shadow row + next top).
+            CardStyle::Compact => 1 + n * 5 - 1,
+        }
+    }
+}
+
+fn plan_strip(list_h: u16, n: u16, fill_w: u16) -> StripPlan {
+    let can_clock = fill_w >= 19;
+    let candidates = [
+        (CardStyle::Tall, 1, WatchStyle::Full),
+        (CardStyle::Tall, 1, WatchStyle::Medium),
+        (CardStyle::Compact, 0, WatchStyle::Medium),
+        (CardStyle::Compact, 0, WatchStyle::Small),
+    ];
+    for (card, card_gap, watch) in candidates {
+        if !can_clock && matches!(watch, WatchStyle::Full | WatchStyle::Medium) {
+            continue;
+        }
+        let plan = StripPlan {
+            card,
+            card_gap,
+            watch,
+        };
+        if plan.list_rows(n) + plan.watch_rows() <= list_h {
+            return plan;
+        }
+    }
+    // Scrolling fallback: compact cards, keep a small stopwatch when there is room for it.
+    let watch = if list_h >= 5 + 3 {
+        WatchStyle::Small
     } else {
-        ("IDLE", t.oled_muted, false, false)
+        WatchStyle::Hidden
+    };
+    StripPlan {
+        card: CardStyle::Compact,
+        card_gap: 0,
+        watch,
     }
 }
 
 pub fn render_channels_wide(frame: &mut Frame, app: &mut App, area: Rect) {
     let t = app.theme;
-    fill_rect(frame.buffer_mut(), area, t.chassis_dark);
-
-    if area.width < 6 || area.height < 3 {
+    let buf = frame.buffer_mut();
+    fill_rect(buf, area, t.chassis_dark);
+    if area.width < 12 || area.height < 3 {
         return;
     }
 
-    // Crisp right bezel vertical divider column
-    let border_x = area.x + area.width - 1;
-    {
-        let buf = frame.buffer_mut();
-        let bstyle = Style::default().fg(t.bezel).bg(t.chassis_dark);
-        for y in area.y..area.y.saturating_add(area.height) {
-            if y < buf.area.y + buf.area.height && border_x < buf.area.x + buf.area.width {
-                buf[(border_x, y)].set_symbol("┃");
-                buf[(border_x, y)].set_style(bstyle);
-            }
-        }
+    // Top-plate bezel seam along the first row, and the strip's right bezel edge.
+    let right_x = area.x + area.width - 1;
+    hrun(
+        buf,
+        area.x,
+        area.y,
+        area.width - 1,
+        TOP_HAIRLINE,
+        fg_bg(t.bezel, t.chassis_dark),
+    );
+    for y in area.y..area.y + area.height {
+        put(
+            buf,
+            right_x,
+            y,
+            RIGHT_HAIRLINE,
+            fg_bg(t.bezel, t.chassis_dark),
+        );
     }
 
     app.hits.push(HitRegion {
@@ -256,614 +366,531 @@ pub fn render_channels_wide(frame: &mut Frame, app: &mut App, area: Rect) {
         action: HitAction::FocusChannels,
     });
 
-    let inner_x = area.x + 1;
-    let inner_w = area.width.saturating_sub(3);
-    if inner_w < 8 {
-        return;
-    }
-
-    // Reserve framed recessed OLED stopwatch module at bottom
-    let oled_mod_h: u16 = if area.height >= 26 {
-        7
-    } else if area.height >= 14 {
-        3
-    } else {
-        0
-    };
-    let reserved_bottom = if oled_mod_h > 0 {
-        if area.height >= 32 {
-            oled_mod_h + 1
-        } else {
-            oled_mod_h
-        }
-    } else {
-        0
-    };
-
-    let vis = app.visible_step_indices();
+    let g = StripGeom::new(area);
     let Some(guide) = app.guide.clone() else {
         return;
     };
+    let vis = app.visible_step_indices();
 
-    // Header row (0/0 safe when steps empty)
+    // Row 1: engraved strip label + scroll indicators.
+    let label_y = area.y + 1;
     let focused = app.focus == Focus::Channels;
-    let counter = if guide.steps.is_empty() {
-        "0/0".to_string()
-    } else {
-        format!("{}/{}", app.selected_step + 1, guide.steps.len())
+    let label_fg = if focused { t.ink2 } else { t.muted };
+    let label = match &app.mode {
+        Mode::Search { .. } => format!("PATCHBAY // {} MATCH", vis.len()),
+        _ => "PATCHBAY CHANNELS".to_string(),
     };
-    let hdr_rect = Rect::new(inner_x, area.y, inner_w, 1);
-    {
-        let mut lb = LineBuilder::new();
-        let bg = Style::default().bg(t.chassis_dark);
-        lb.push(" ", bg);
-        lb.push(
-            "Channels",
-            Style::default()
-                .fg(if focused { t.ink } else { t.muted })
-                .bg(t.chassis_dark)
-                .add_modifier(Modifier::BOLD),
-        );
-        let counter_w = UnicodeWidthStr::width(counter.as_str()) as u16;
-        let target = inner_w.saturating_sub(counter_w + 1);
-        lb.push_pad_to(target, ' ', bg);
-        lb.push(
-            counter.clone(),
-            Style::default().fg(t.muted).bg(t.chassis_dark),
-        );
-        lb.push_pad_to(inner_w, ' ', bg);
-        frame.render_widget(Paragraph::new(lb.finish().line), hdr_rect);
-    }
+    let label_style = fg_bg(label_fg, t.chassis_dark);
 
-    let header_h: u16 = 1;
-    let list_top = area.y + header_h;
-    let list_h = area.height.saturating_sub(header_h + reserved_bottom);
+    let list_top = area.y + 2;
+    let list_h = area.height.saturating_sub(2);
 
     if vis.is_empty() {
+        put_str(
+            buf,
+            g.fill_x,
+            label_y,
+            &truncate_display(&label, g.fill_w as usize),
+            label_style,
+            g.side_r + 1,
+        );
         app.channels_visible_cards = 0;
-        if list_h > 0 {
-            let empty_rect = Rect::new(inner_x, list_top, inner_w, 1);
+        if list_h > 1 {
             let msg = if guide.steps.is_empty() {
-                " No channels"
+                "NO CHANNELS"
             } else {
-                " No matching channels"
+                "NO MATCHING CHANNELS"
             };
-            let mut lb = LineBuilder::new();
-            lb.push(
-                truncate_display(msg, inner_w as usize),
-                Style::default().fg(t.muted).bg(t.chassis_dark),
+            put_str(
+                buf,
+                g.fill_x,
+                list_top + 1,
+                msg,
+                fg_bg(t.muted, t.chassis_dark),
+                g.side_r + 1,
             );
-            frame.render_widget(Paragraph::new(lb.finish().line), empty_rect);
         }
-    } else if list_h >= 3 {
-        let n = vis.len().max(1);
-        let (card_h, card_gap): (u16, u16) = if list_h >= 23
-            || (list_h >= 12 && n.saturating_mul(6).saturating_sub(1) <= list_h as usize)
-        {
-            (5, 1)
-        } else if list_h >= 19
-            || (list_h >= 9 && n.saturating_mul(5).saturating_sub(1) <= list_h as usize)
-        {
-            (4, 1)
-        } else if list_h >= 16 {
-            (4, 0)
-        } else if list_h >= 11 {
-            (3, 1)
-        } else {
-            (3, 0)
-        };
+        draw_watch_for(buf, app, &g, area, WatchStyle::Small, list_h);
+        return;
+    }
 
-        let slot_h = card_h + card_gap;
-        let max_cards = ((list_h + card_gap) / slot_h).max(1) as usize;
-        app.channels_visible_cards = max_cards;
-        let max_scroll = vis.len().saturating_sub(max_cards) as u16;
-        if app.sidebar_scroll > max_scroll {
-            app.sidebar_scroll = max_scroll;
+    let n = vis.len() as u16;
+    let plan = plan_strip(list_h, n, g.fill_w);
+    let avail = list_h.saturating_sub(plan.watch_rows());
+
+    // How many cards fit (scrolling when not all of them do).
+    let mut fit = n;
+    while fit > 1 && plan.list_rows(fit) > avail {
+        fit -= 1;
+    }
+    if plan.list_rows(fit) > avail {
+        fit = 0;
+    }
+    app.channels_visible_cards = (fit as usize).max(1);
+    let max_scroll = n.saturating_sub(fit.max(1));
+    if app.sidebar_scroll > max_scroll {
+        app.sidebar_scroll = max_scroll;
+    }
+    let start = app.sidebar_scroll as usize;
+    let shown: Vec<usize> = vis.iter().skip(start).take(fit as usize).copied().collect();
+    let hidden_above = start;
+    let hidden_below = vis.len().saturating_sub(start + shown.len());
+
+    let mut ind = String::new();
+    if hidden_above > 0 {
+        ind.push_str(&format!("▲{hidden_above}"));
+    }
+    if hidden_below > 0 {
+        if !ind.is_empty() {
+            ind.push(' ');
         }
+        ind.push_str(&format!("▼{hidden_below}"));
+    }
+    // The engraved label yields to the scroll indicator: full name, then "PATCHBAY", then cut.
+    let ind_w = text_w(&ind);
+    let label_room = if ind.is_empty() {
+        g.fill_w
+    } else {
+        g.fill_w.saturating_sub(ind_w + 2)
+    };
+    let label = if text_w(&label) > label_room && !matches!(app.mode, Mode::Search { .. }) {
+        "PATCHBAY".to_string()
+    } else {
+        label
+    };
+    put_str(
+        buf,
+        g.fill_x,
+        label_y,
+        &truncate_display(&label, label_room as usize),
+        label_style,
+        g.side_r + 1,
+    );
+    if !ind.is_empty() {
+        let x = (g.fill_x + g.fill_w).saturating_sub(ind_w + 1);
+        put_str(
+            buf,
+            x,
+            label_y,
+            &ind,
+            bold(t.ink2, t.chassis_dark),
+            g.side_r + 1,
+        );
+    }
 
-        let start_idx = app.sidebar_scroll as usize;
-        let shown_count = vis.len().saturating_sub(start_idx).min(max_cards);
-        let hidden_above = start_idx;
-        let hidden_below = vis.len().saturating_sub(start_idx + shown_count);
-
-        if hidden_above > 0 {
-            let ind = format!("▲ {hidden_above}");
-            let ind_w = UnicodeWidthStr::width(ind.as_str()) as u16;
-            let counter_w = UnicodeWidthStr::width(counter.as_str()) as u16 + 1;
-            if inner_w > counter_w + ind_w + 11 {
-                let x = inner_x + inner_w.saturating_sub(counter_w + ind_w + 1);
-                frame.render_widget(
-                    Paragraph::new(ratatui::text::Span::styled(
-                        ind,
-                        Style::default().fg(t.muted).bg(t.chassis_dark),
-                    )),
-                    Rect::new(x, area.y, ind_w, 1),
-                );
-            }
-        }
-
-        let interior_w = inner_w.saturating_sub(2);
-        let mut cur_y = list_top;
-        for &step_idx in vis.iter().skip(start_idx).take(shown_count) {
-            if cur_y + card_h > list_top + list_h {
-                break;
-            }
-            let step = &guide.steps[step_idx];
-            let selected = step_idx == app.selected_step;
-            let card_rect = Rect::new(inner_x, cur_y, inner_w, card_h);
-            let hovered = !selected && app.is_hovered(card_rect);
-            let tel = compute_channel_telemetry(app, step);
-            let blink_on = (app.tick / 4).is_multiple_of(2);
-
-            let card_bg = if selected {
-                t.pad
-            } else if hovered {
-                t.pad_hover
-            } else {
-                t.chassis
-            };
-
-            let border_fg = if selected {
-                t.ink
-            } else if tel.is_fault {
-                t.led_err
-            } else if hovered {
-                t.ink2
-            } else {
-                t.pad_border
-            };
-
-            let lip_fg = if selected {
-                t.accent
-            } else if tel.is_fault {
-                t.led_err
-            } else if step.status == StepStatus::Done {
-                t.led_ok
-            } else {
-                t.pad_shadow
-            };
-
-            let wall_s = Style::default().fg(border_fg).bg(card_bg);
-            let card_s = Style::default().bg(card_bg);
-
-            let (led_glyph, led_fg) = if tel.is_fault {
-                ("● ", if blink_on { t.led_err } else { t.pad_border })
-            } else if step.status == StepStatus::Blocked {
-                ("▲ ", if t.is_light { t.warn_ink } else { t.led_warn })
-            } else if step.status == StepStatus::Skipped {
-                ("○ ", t.muted)
-            } else if step.status == StepStatus::Done {
-                ("● ", t.led_ok)
-            } else if selected {
-                ("● ", t.accent)
-            } else {
-                ("● ", t.led_off)
-            };
-
-            // Row 0: filled seamless top border `┌───┐` painted on `card_bg`
-            draw_box_top_row(
-                frame.buffer_mut(),
-                inner_x,
-                cur_y,
-                inner_w,
-                border_fg,
-                card_bg,
-            );
-
-            if card_h == 5 {
-                // Row 1: │ CH 01                   ● │
-                {
-                    let mut lb = LineBuilder::new();
-                    lb.push("│", wall_s);
-                    lb.push(
-                        format!(" CH {:02}", step_idx + 1),
-                        Style::default()
-                            .fg(if selected { t.ink } else { t.ink2 })
-                            .bg(card_bg)
-                            .add_modifier(Modifier::BOLD),
-                    );
-                    lb.push_pad_to(inner_w.saturating_sub(3), ' ', card_s);
-                    lb.push(led_glyph, Style::default().fg(led_fg).bg(card_bg));
-                    lb.push("│", wall_s);
-                    frame.render_widget(
-                        Paragraph::new(lb.finish().line),
-                        Rect::new(inner_x, cur_y + 1, inner_w, 1),
-                    );
-                }
-
-                // Row 2: │ Full readable step title  │
-                {
-                    let mut lb = LineBuilder::new();
-                    lb.push("│", wall_s);
-                    lb.push(" ", card_s);
-                    let title_avail = interior_w.saturating_sub(2) as usize;
-                    let title_style = if selected {
-                        Style::default()
-                            .fg(t.ink)
-                            .bg(card_bg)
-                            .add_modifier(Modifier::BOLD)
-                    } else if step.status.is_finished() {
-                        Style::default().fg(t.muted).bg(card_bg)
-                    } else {
-                        Style::default().fg(t.ink2).bg(card_bg)
-                    };
-                    lb.push(truncate_display(&step.title, title_avail), title_style);
-                    lb.push_pad_to(inner_w.saturating_sub(1), ' ', card_s);
-                    lb.push("│", wall_s);
-                    frame.render_widget(
-                        Paragraph::new(lb.finish().line),
-                        Rect::new(inner_x, cur_y + 2, inner_w, 1),
-                    );
-                }
-
-                // Row 3: │ 0/1 run               ▄▄▄ │
-                render_channel_telemetry_row(
-                    frame,
-                    t,
-                    Rect::new(inner_x, cur_y + 3, inner_w, 1),
-                    &tel,
-                    selected,
-                    card_bg,
-                    wall_s,
-                );
-            } else if card_h == 4 {
-                // Compact 4-row physical button: Row 1 = │ 01 Title…  ● │, Row 2 = telemetry
-                {
-                    let mut lb = LineBuilder::new();
-                    lb.push("│", wall_s);
-                    lb.push(
-                        format!(" {:02} ", step_idx + 1),
-                        Style::default()
-                            .fg(if selected { t.ink } else { t.muted })
-                            .bg(card_bg)
-                            .add_modifier(Modifier::BOLD),
-                    );
-                    let title_avail = inner_w.saturating_sub(lb.col() + 4) as usize;
-                    let title_style = if selected {
-                        Style::default()
-                            .fg(t.ink)
-                            .bg(card_bg)
-                            .add_modifier(Modifier::BOLD)
-                    } else if step.status.is_finished() {
-                        Style::default().fg(t.muted).bg(card_bg)
-                    } else {
-                        Style::default().fg(t.ink2).bg(card_bg)
-                    };
-                    lb.push(truncate_display(&step.title, title_avail), title_style);
-                    lb.push_pad_to(inner_w.saturating_sub(3), ' ', card_s);
-                    lb.push(led_glyph, Style::default().fg(led_fg).bg(card_bg));
-                    lb.push("│", wall_s);
-                    frame.render_widget(
-                        Paragraph::new(lb.finish().line),
-                        Rect::new(inner_x, cur_y + 1, inner_w, 1),
-                    );
-                }
-
-                render_channel_telemetry_row(
-                    frame,
-                    t,
-                    Rect::new(inner_x, cur_y + 2, inner_w, 1),
-                    &tel,
-                    selected,
-                    card_bg,
-                    wall_s,
-                );
-            } else {
-                // Ultra-compact 3-row physical button: Row 1 = │ 01 Title…  ● │
-                let mut lb = LineBuilder::new();
-                lb.push("│", wall_s);
-                lb.push(
-                    format!(" {:02} ", step_idx + 1),
-                    Style::default()
-                        .fg(if selected { t.ink } else { t.muted })
-                        .bg(card_bg)
-                        .add_modifier(Modifier::BOLD),
-                );
-                let title_avail = inner_w.saturating_sub(lb.col() + 4) as usize;
-                let title_style = if selected {
-                    Style::default()
-                        .fg(t.ink)
-                        .bg(card_bg)
-                        .add_modifier(Modifier::BOLD)
-                } else if step.status.is_finished() {
-                    Style::default().fg(t.muted).bg(card_bg)
-                } else {
-                    Style::default().fg(t.ink2).bg(card_bg)
-                };
-                lb.push(truncate_display(&step.title, title_avail), title_style);
-                lb.push_pad_to(inner_w.saturating_sub(3), ' ', card_s);
-                lb.push(led_glyph, Style::default().fg(led_fg).bg(card_bg));
-                lb.push("│", wall_s);
-                frame.render_widget(
-                    Paragraph::new(lb.finish().line),
-                    Rect::new(inner_x, cur_y + 1, inner_w, 1),
-                );
-            }
-
-            // Bottom thick solid lip `┕━━━┙` painted on `card_bg`
-            draw_box_lip_row(
-                frame.buffer_mut(),
-                inner_x,
-                cur_y + card_h - 1,
-                inner_w,
-                lip_fg,
-                card_bg,
-            );
-
-            app.hits.push(HitRegion {
-                rect: card_rect,
-                action: HitAction::SelectStep(step_idx),
-            });
-
-            cur_y = cur_y.saturating_add(card_h + card_gap);
-        }
-
-        if hidden_below > 0 && cur_y < list_top + list_h {
-            let ind = format!(" ▼ {hidden_below} more");
-            let mut lb = LineBuilder::new();
-            lb.push(
-                truncate_display(&ind, inner_w as usize),
-                Style::default().fg(t.muted).bg(t.chassis_dark),
-            );
-            frame.render_widget(
-                Paragraph::new(lb.finish().line),
-                Rect::new(inner_x, cur_y, inner_w, 1),
-            );
+    let mut y = list_top;
+    if plan.card == CardStyle::Compact {
+        // Leave the top hairline row of the first card.
+        y += 1;
+    }
+    let blink_on = (app.tick / 4).is_multiple_of(2);
+    for step_idx in shown {
+        let step = &guide.steps[step_idx];
+        let selected = step_idx == app.selected_step;
+        let rows = plan.card_rows();
+        let hit = g.hit_rect(y, rows);
+        let hovered = !selected && app.is_hovered(hit);
+        let tel = compute_channel_telemetry(app, step);
+        let buf = frame.buffer_mut();
+        draw_card(
+            buf,
+            app,
+            &g,
+            y,
+            plan.card,
+            CardData {
+                step_idx,
+                step,
+                selected,
+                hovered,
+                tel: &tel,
+                blink_on,
+            },
+        );
+        app.hits.push(HitRegion {
+            rect: hit,
+            action: HitAction::SelectStep(step_idx),
+        });
+        y += rows + plan.card_gap;
+        if plan.card == CardStyle::Compact {
+            // The next card's top hairline shares this card's trailing row.
+            y += 1;
         }
     }
 
-    // Pinned flush-bezel recessed OLED stopwatch + Braille oscilloscope at bottom
-    if oled_mod_h > 0 {
-        let mod_y = area.y + area.height.saturating_sub(oled_mod_h);
-        let mod_rect = Rect::new(inner_x, mod_y, inner_w, oled_mod_h);
-        render_oled_stopwatch(frame, app, mod_rect);
-    }
+    let buf = frame.buffer_mut();
+    draw_watch_for(buf, app, &g, area, plan.watch, list_h);
 }
 
-fn render_channel_telemetry_row(
-    frame: &mut Frame,
-    t: crate::ui::theme::Theme,
-    row_rect: Rect,
-    tel: &ChannelTelemetry,
+struct CardData<'a> {
+    step_idx: usize,
+    step: &'a Step,
     selected: bool,
-    card_bg: Color,
-    wall_s: Style,
-) {
-    let w = row_rect.width;
-    let card_s = Style::default().bg(card_bg);
-    let mut lb = LineBuilder::new();
-    lb.push("│", wall_s);
-    lb.push(" ", card_s);
+    hovered: bool,
+    tel: &'a ChannelTelemetry,
+    blink_on: bool,
+}
 
-    let tel_fg = if tel.is_fault {
-        t.err_ink
-    } else if tel.is_ok {
-        t.ok_ink
-    } else if tel.is_warn {
-        t.warn_ink
+fn draw_card(buf: &mut Buffer, app: &App, g: &StripGeom, y: u16, style: CardStyle, d: CardData) {
+    let t = app.theme;
+    let outside = t.chassis_dark;
+    let fill = if d.selected {
+        t.pad
+    } else if d.hovered {
+        t.pad_hover
+    } else {
+        t.chassis
+    };
+    let border = if d.selected {
+        t.ink
+    } else if d.hovered {
+        t.ink2
+    } else {
+        t.pad_border
+    };
+    let shadow = if d.selected { t.accent } else { t.pad_shadow };
+
+    let content_y = match style {
+        CardStyle::Tall => {
+            g.fill_rows(buf, y, 5, fill, border, outside);
+            hrun(
+                buf,
+                g.fill_x,
+                y,
+                g.fill_w,
+                TOP_HAIRLINE,
+                fg_bg(border, fill),
+            );
+            hrun(
+                buf,
+                g.fill_x,
+                y + 4,
+                g.fill_w,
+                KEY_SHADOW,
+                fg_bg(shadow, fill),
+            );
+            y + 1
+        }
+        CardStyle::Compact => {
+            if y > buf.area.y {
+                hrun(
+                    buf,
+                    g.fill_x,
+                    y - 1,
+                    g.fill_w,
+                    BOTTOM_HAIRLINE,
+                    fg_bg(border, outside),
+                );
+            }
+            g.fill_rows(buf, y, 4, fill, border, outside);
+            hrun(
+                buf,
+                g.fill_x,
+                y + 3,
+                g.fill_w,
+                KEY_SHADOW,
+                fg_bg(shadow, fill),
+            );
+            y
+        }
+    };
+
+    let text_x = g.fill_x + 1;
+    let end_x = g.fill_x + g.fill_w.saturating_sub(1);
+    let step = d.step;
+    let tel = d.tel;
+
+    // Row 1: channel number + status LED.
+    let ch_fg = if d.selected { t.ink } else { t.ink2 };
+    put_str(
+        buf,
+        text_x,
+        content_y,
+        &format!("CH {:02}", d.step_idx + 1),
+        bold(ch_fg, fill),
+        end_x,
+    );
+    let (led, led_fg) = if tel.is_fault {
+        let fg = if d.blink_on {
+            t.led_err
+        } else {
+            mix(t.led_err, fill, 0.25)
+        };
+        ("●", fg)
+    } else if step.status == StepStatus::Blocked {
+        ("▲", t.led_warn)
+    } else if step.status == StepStatus::Skipped {
+        ("○", t.muted)
+    } else if step.status == StepStatus::Done {
+        ("●", t.led_ok)
+    } else if d.selected {
+        ("●", t.accent)
+    } else {
+        ("●", t.led_off)
+    };
+    put(
+        buf,
+        end_x.saturating_sub(1),
+        content_y,
+        led,
+        fg_bg(led_fg, fill),
+    );
+
+    // Row 2: short patchbay label.
+    let label = step.channel_label();
+    let label_style = if d.selected {
+        bold(t.ink, fill)
+    } else {
+        fg_bg(t.ink2, fill)
+    };
+    put_str(
+        buf,
+        text_x,
+        content_y + 1,
+        &truncate_display(&label, g.fill_w.saturating_sub(2) as usize),
+        label_style,
+        end_x,
+    );
+
+    // Row 3: meter readout + bar meter.
+    let (lit, unlit) = tel.bars();
+    let bars_w = (lit + unlit) as u16;
+    let bars_x = end_x.saturating_sub(bars_w);
+    let meter_style = if tel.is_fault {
+        bold(t.led_err, fill)
+    } else if tel.is_warn && step.status != StepStatus::Blocked {
+        bold(t.accent, fill)
+    } else {
+        fg_bg(t.muted, fill)
+    };
+    let meter_avail = bars_x.saturating_sub(text_x + 1);
+    put_str(
+        buf,
+        text_x,
+        content_y + 2,
+        &truncate_display(&tel.label, meter_avail as usize),
+        meter_style,
+        bars_x,
+    );
+    let bar_fg = if step.status == StepStatus::Done {
+        t.led_ok
+    } else if d.selected {
+        t.accent
     } else {
         t.muted
     };
-    let mut tel_style = Style::default().fg(tel_fg).bg(card_bg);
-    if tel.is_fault {
-        tel_style = tel_style.add_modifier(Modifier::BOLD);
-    }
-
-    let meter_w = 5u16; // 3 cells + 1 space + right `│`
-    let lbl_avail = w.saturating_sub(lb.col() + meter_w + 1);
-    lb.push(truncate_display(&tel.label, lbl_avail as usize), tel_style);
-    lb.push_pad_to(w.saturating_sub(meter_w), ' ', card_s);
-
     if tel.is_skipped {
-        lb.push("───", Style::default().fg(t.pad_border).bg(card_bg));
+        hrun(
+            buf,
+            bars_x,
+            content_y + 2,
+            bars_w,
+            "─",
+            fg_bg(t.pad_border, fill),
+        );
     } else {
-        let filled_cells = tel.filled.min(tel.total);
-        let empty_cells = tel.total.saturating_sub(filled_cells);
-        let meter_fg = if tel.is_fault {
-            t.led_err
-        } else if tel.is_ok {
-            if t.is_light {
-                t.ok_ink
-            } else {
-                t.led_ok
-            }
-        } else if selected {
-            t.accent
-        } else {
-            t.ink2
-        };
-        if filled_cells > 0 {
-            lb.push(
-                "█".repeat(filled_cells),
-                Style::default().fg(meter_fg).bg(card_bg),
-            );
-        }
-        if empty_cells > 0 {
-            let empty_fg = if tel.is_fault {
-                t.led_err
-            } else {
-                t.pad_border
-            };
-            lb.push(
-                "▄".repeat(empty_cells),
-                Style::default().fg(empty_fg).bg(card_bg),
-            );
-        }
+        hrun(
+            buf,
+            bars_x,
+            content_y + 2,
+            lit as u16,
+            BAR_LIT,
+            fg_bg(bar_fg, fill),
+        );
+        hrun(
+            buf,
+            bars_x + lit as u16,
+            content_y + 2,
+            unlit as u16,
+            BAR_UNLIT,
+            fg_bg(bar_fg, fill),
+        );
     }
-    lb.push(" ", card_s);
-    lb.push("│", wall_s);
-    frame.render_widget(Paragraph::new(lb.finish().line), row_rect);
 }
 
-fn render_oled_stopwatch(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_watch_for(
+    buf: &mut Buffer,
+    app: &App,
+    g: &StripGeom,
+    area: Rect,
+    style: WatchStyle,
+    list_h: u16,
+) {
+    let bottom = area.y + area.height; // exclusive
+    match style {
+        WatchStyle::Full => {
+            if list_h >= 9 {
+                draw_stopwatch(buf, app, g, bottom - 8, style);
+            }
+        }
+        WatchStyle::Medium => {
+            if list_h >= 7 {
+                draw_stopwatch(buf, app, g, bottom - 6, style);
+            }
+        }
+        WatchStyle::Small => {
+            if list_h >= 3 {
+                draw_stopwatch(buf, app, g, bottom - 2, style);
+            }
+        }
+        WatchStyle::Hidden => {}
+    }
+}
+
+/// Recessed OLED stopwatch. `y` is the first fill row.
+fn draw_stopwatch(buf: &mut Buffer, app: &App, g: &StripGeom, y: u16, style: WatchStyle) {
     let t = app.theme;
-    if area.width < 6 || area.height < 3 {
-        return;
-    }
-    let (status_lbl, status_fg, active, fault) = oled_status(app);
-    let blink_on = (app.tick / 4).is_multiple_of(2);
-    let bezel_s = Style::default().fg(t.bezel).bg(t.oled_bg);
-    let oled = Style::default().bg(t.oled_bg);
-    let inner_w = area.width.saturating_sub(2);
+    let outside = t.chassis_dark;
+    let fill = t.oled_bg;
+    let (status, status_fg, active) = oled_status(app);
+    let text_x = g.fill_x + 1;
+    let end_x = g.fill_x + g.fill_w.saturating_sub(1);
+    let scope_w = (g.fill_w.saturating_sub(4)).min(16) as usize;
+    let scope = render_scope_wave(app.tick, active, false, scope_w);
+    let scope_fg = if active { status_fg } else { t.oled_rule };
 
-    // Seamless recessed top bezel `┏━━━┓` painted directly on `oled_bg` (zero interior moat)
-    draw_heavy_box_top_row(
-        frame.buffer_mut(),
-        area.x,
-        area.y,
-        area.width,
-        t.bezel,
-        t.oled_bg,
-    );
-
-    if area.height == 3 {
-        // Compact 3-row flush recessed mode
-        let mid = Rect::new(area.x, area.y + 1, area.width, 1);
-        let mut lb = LineBuilder::new();
-        lb.push("┃", bezel_s);
-        lb.push(
-            format!(" {} ", app.elapsed_mm_ss()),
-            Style::default()
-                .fg(t.oled_ink)
-                .bg(t.oled_bg)
-                .add_modifier(Modifier::BOLD),
+    let header = |buf: &mut Buffer, row: u16| {
+        put_str(
+            buf,
+            text_x,
+            row,
+            "ELAPSED",
+            fg_bg(t.oled_muted, fill),
+            end_x,
         );
-        let status_w = UnicodeWidthStr::width(status_lbl) as u16 + 1;
-        let used_inner = lb.col().saturating_sub(1);
-        let wave_avail = inner_w.saturating_sub(used_inner + status_w + 1) as usize;
-        if wave_avail >= 3 {
-            let wave = render_scope_wave(app.tick, active, fault, wave_avail.min(8));
-            let wave_fg = if active || fault {
-                status_fg
-            } else {
-                t.oled_rule
-            };
-            lb.push(wave, Style::default().fg(wave_fg).bg(t.oled_bg));
-        }
-        lb.push_pad_to(area.width.saturating_sub(status_w + 1), ' ', oled);
-        let st_fg = if fault && !blink_on {
-            t.oled_muted
-        } else {
-            status_fg
-        };
-        lb.push(
-            format!("{status_lbl} "),
-            Style::default()
-                .fg(st_fg)
-                .bg(t.oled_bg)
-                .add_modifier(Modifier::BOLD),
+        let sw = text_w(status);
+        put_str(
+            buf,
+            end_x.saturating_sub(sw),
+            row,
+            status,
+            fg_bg(status_fg, fill),
+            end_x,
         );
-        lb.push("┃", bezel_s);
-        frame.render_widget(Paragraph::new(lb.finish().line), mid);
-    } else if area.height >= 7 {
-        // Row 1: ┃ Elapsed              IDLE ┃
-        {
-            let mut lb = LineBuilder::new();
-            lb.push("┃", bezel_s);
-            lb.push(" Elapsed", Style::default().fg(t.oled_muted).bg(t.oled_bg));
-            let st_w = UnicodeWidthStr::width(status_lbl) as u16 + 1;
-            lb.push_pad_to(area.width.saturating_sub(st_w + 1), ' ', oled);
-            let st_fg = if fault && !blink_on {
-                t.oled_muted
-            } else {
-                status_fg
-            };
-            lb.push(
-                format!("{status_lbl} "),
-                Style::default()
-                    .fg(st_fg)
-                    .bg(t.oled_bg)
-                    .add_modifier(Modifier::BOLD),
-            );
-            lb.push("┃", bezel_s);
-            frame.render_widget(
-                Paragraph::new(lb.finish().line),
-                Rect::new(area.x, area.y + 1, area.width, 1),
+    };
+    let clock = |buf: &mut Buffer, row: u16| {
+        let rows = render_block_clock(app.elapsed_secs());
+        for (i, r) in rows.iter().enumerate() {
+            let w = text_w(r);
+            let x = g.fill_x + g.fill_w.saturating_sub(w) / 2;
+            put_str(
+                buf,
+                x,
+                row + i as u16,
+                r,
+                fg_bg(t.oled_ink, fill),
+                g.fill_x + g.fill_w,
             );
         }
+    };
+    let scope_row = |buf: &mut Buffer, row: u16| {
+        let x = g.fill_x + g.fill_w.saturating_sub(scope_w as u16) / 2;
+        put_str(
+            buf,
+            x,
+            row,
+            &scope,
+            fg_bg(scope_fg, fill),
+            g.fill_x + g.fill_w,
+        );
+    };
 
-        // Rows 2..4: centered 3-row block-art clock inside ┃ ... ┃
-        let clock_rows = render_block_clock(app.elapsed_secs());
-        if inner_w >= 19 {
-            for (i, row_str) in clock_rows.iter().enumerate() {
-                let row_w = UnicodeWidthStr::width(row_str.as_str()) as u16;
-                let left_pad = inner_w.saturating_sub(row_w) / 2;
-                let mut lb = LineBuilder::new();
-                lb.push("┃", bezel_s);
-                lb.push_pad_to(1 + left_pad, ' ', oled);
-                lb.push(
-                    row_str.clone(),
-                    Style::default().fg(t.oled_ink).bg(t.oled_bg),
-                );
-                lb.push_pad_to(area.width.saturating_sub(1), ' ', oled);
-                lb.push("┃", bezel_s);
-                frame.render_widget(
-                    Paragraph::new(lb.finish().line),
-                    Rect::new(area.x, area.y + 2 + i as u16, area.width, 1),
-                );
-            }
-        } else {
+    match style {
+        WatchStyle::Full => {
+            g.fill_rows(buf, y, 7, fill, t.bezel, outside);
+            hrun(
+                buf,
+                g.fill_x,
+                y,
+                g.fill_w,
+                TOP_HAIRLINE,
+                fg_bg(t.bezel, fill),
+            );
+            header(buf, y + 1);
+            clock(buf, y + 2);
+            scope_row(buf, y + 5);
+            hrun(
+                buf,
+                g.fill_x,
+                y + 6,
+                g.fill_w,
+                BOTTOM_HAIRLINE,
+                fg_bg(t.bezel, fill),
+            );
+        }
+        WatchStyle::Medium => {
+            hrun(
+                buf,
+                g.fill_x,
+                y - 1,
+                g.fill_w,
+                BOTTOM_HAIRLINE,
+                fg_bg(t.bezel, outside),
+            );
+            g.fill_rows(buf, y, 5, fill, t.bezel, outside);
+            header(buf, y);
+            clock(buf, y + 1);
+            scope_row(buf, y + 4);
+            hrun(
+                buf,
+                g.fill_x,
+                y + 5,
+                g.fill_w,
+                TOP_HAIRLINE,
+                fg_bg(t.bezel, outside),
+            );
+        }
+        WatchStyle::Small => {
+            hrun(
+                buf,
+                g.fill_x,
+                y - 1,
+                g.fill_w,
+                BOTTOM_HAIRLINE,
+                fg_bg(t.bezel, outside),
+            );
+            g.fill_rows(buf, y, 1, fill, t.bezel, outside);
             let mmss = app.elapsed_mm_ss();
-            for i in 0..3u16 {
-                let mut lb = LineBuilder::new();
-                lb.push("┃", bezel_s);
-                if i == 1 {
-                    let left_pad = inner_w.saturating_sub(mmss.len() as u16) / 2;
-                    lb.push_pad_to(1 + left_pad, ' ', oled);
-                    lb.push(
-                        mmss.clone(),
-                        Style::default()
-                            .fg(t.oled_ink)
-                            .bg(t.oled_bg)
-                            .add_modifier(Modifier::BOLD),
-                    );
-                }
-                lb.push_pad_to(area.width.saturating_sub(1), ' ', oled);
-                lb.push("┃", bezel_s);
-                frame.render_widget(
-                    Paragraph::new(lb.finish().line),
-                    Rect::new(area.x, area.y + 2 + i, area.width, 1),
-                );
+            let after = put_str(buf, text_x, y, &mmss, bold(t.oled_ink, fill), end_x);
+            let sw = text_w(status);
+            let status_x = end_x.saturating_sub(sw);
+            put_str(buf, status_x, y, status, fg_bg(status_fg, fill), end_x);
+            let wave_w = status_x.saturating_sub(after + 2).min(10);
+            if wave_w >= 3 {
+                let wave = render_scope_wave(app.tick, active, false, wave_w as usize);
+                put_str(buf, after + 1, y, &wave, fg_bg(scope_fg, fill), status_x);
             }
+            hrun(
+                buf,
+                g.fill_x,
+                y + 1,
+                g.fill_w,
+                TOP_HAIRLINE,
+                fg_bg(t.bezel, outside),
+            );
         }
-
-        // Row 5: centered Braille oscilloscope wave inside ┃ ... ┃
-        let wave_w = inner_w.saturating_sub(4).max(4) as usize;
-        let wave = render_scope_wave(app.tick, active, fault, wave_w);
-        let wave_fg = if active || fault {
-            status_fg
-        } else {
-            t.oled_rule
-        };
-        let left_wave_pad = inner_w.saturating_sub(wave_w as u16) / 2;
-        let mut wlb = LineBuilder::new();
-        wlb.push("┃", bezel_s);
-        wlb.push_pad_to(1 + left_wave_pad, ' ', oled);
-        wlb.push(wave, Style::default().fg(wave_fg).bg(t.oled_bg));
-        wlb.push_pad_to(area.width.saturating_sub(1), ' ', oled);
-        wlb.push("┃", bezel_s);
-        frame.render_widget(
-            Paragraph::new(wlb.finish().line),
-            Rect::new(area.x, area.y + 5, area.width, 1),
-        );
+        WatchStyle::Hidden => {}
     }
-
-    // Seamless recessed bottom bezel `┗━━━┛` painted directly on `oled_bg`
-    draw_heavy_box_bot_row(
-        frame.buffer_mut(),
-        area.x,
-        area.y + area.height - 1,
-        area.width,
-        t.bezel,
-        t.oled_bg,
-    );
 }
 
+/// Narrow terminals: a horizontal rack of channel keys above the deck.
 pub fn render_channels_narrow(frame: &mut Frame, app: &mut App, area: Rect) {
     let t = app.theme;
-    fill_rect(frame.buffer_mut(), area, t.chassis_dark);
-    if area.width < 10 || area.height == 0 {
-        return;
+    let base = t.chassis_dark;
+    {
+        let buf = frame.buffer_mut();
+        fill_rect(buf, area, base);
+        if area.width < 10 || area.height == 0 {
+            return;
+        }
+        hrun(
+            buf,
+            area.x,
+            area.y,
+            area.width,
+            TOP_HAIRLINE,
+            fg_bg(t.bezel, base),
+        );
     }
 
     app.hits.push(HitRegion {
@@ -876,30 +903,17 @@ pub fn render_channels_narrow(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     };
     let vis = app.visible_step_indices();
-    if vis.is_empty() {
-        if area.height >= 3 {
-            draw_heavy_rule_row(
-                frame.buffer_mut(),
-                area.x,
-                area.y + 2,
-                area.width,
-                t.bezel,
-                t.chassis_dark,
-            );
-        }
+    if vis.is_empty() || area.height < 2 {
         return;
     }
 
-    // Row 0: dynamically compute start_pos <= vis_pos so active tab is ALWAYS visible
-    // Use 8-char short label budget so all 4 demo channels fit cleanly at 72 cols.
-    let chips: Vec<(usize, String, u16)> = vis
+    // Row 1: channel keys; the selected key is lit in accent.
+    let chips: Vec<(usize, String)> = vis
         .iter()
         .map(|&step_idx| {
             let step = &guide.steps[step_idx];
-            let short = truncate_display(&step.title, 8);
-            let txt = format!(" {:02} {short} ", step_idx + 1);
-            let w = UnicodeWidthStr::width(txt.as_str()) as u16 + 2; // + "● "
-            (step_idx, txt, w)
+            let short = truncate_display(&step.channel_label(), 9);
+            (step_idx, format!(" {:02} {short} ● ", step_idx + 1))
         })
         .collect();
 
@@ -907,202 +921,140 @@ pub fn render_channels_narrow(frame: &mut Frame, app: &mut App, area: Rect) {
         .iter()
         .position(|&i| i == app.selected_step)
         .unwrap_or(0);
-    let usable_w = area.width.saturating_sub(4); // leading pad + potential arrows
-
+    let usable_w = area.width.saturating_sub(4);
     let mut start_pos = 0usize;
     loop {
-        let mut used = 0u16;
-        for (k, (_, _, w)) in chips[start_pos..=vis_pos].iter().enumerate() {
-            if k > 0 {
-                used = used.saturating_add(1);
-            }
-            used = used.saturating_add(*w);
-        }
+        let used: u16 = chips[start_pos..=vis_pos]
+            .iter()
+            .map(|(_, s)| text_w(s) + 1)
+            .sum();
         if used <= usable_w || start_pos == vis_pos {
             break;
         }
         start_pos += 1;
     }
 
-    let row0 = Rect::new(area.x, area.y, area.width, 1);
-    let mut lb = LineBuilder::new();
-    let base_bg = Style::default().bg(t.chassis_dark);
-    lb.push(" ", base_bg);
-
-    if start_pos > 0 {
-        lb.push_hit(
-            "‹ ",
-            Style::default().fg(t.muted).bg(t.chassis_dark),
-            HitAction::StepPrev,
-        );
-    }
-
+    let row_y = area.y + 1;
     let blink_on = (app.tick / 4).is_multiple_of(2);
-    let mut rendered_last = start_pos;
-    for (offset, (step_idx, chip_txt, chip_w)) in chips.iter().enumerate().skip(start_pos) {
-        let has_more_after = offset + 1 < chips.len();
-        let right_reserve = if has_more_after { 3u16 } else { 1u16 };
-        if lb.col() + *chip_w + right_reserve > area.width && offset > start_pos {
-            break;
+    let mut x = area.x + 1;
+    let max_x = area.x + area.width;
+    let mut hits = Vec::new();
+    {
+        let buf = frame.buffer_mut();
+        if start_pos > 0 {
+            put_str(buf, x, row_y, "‹", fg_bg(t.muted, base), max_x);
+            hits.push((Rect::new(x, row_y, 1, 1), HitAction::StepPrev));
+            x += 2;
         }
-        rendered_last = offset;
-        let step = &guide.steps[*step_idx];
-        let sel = *step_idx == app.selected_step;
-        let fault = step_fault_code(step, app.step_outputs.get(&step.id)).is_some();
-        let chip_bg = if sel { t.accent } else { t.pad };
-        let chip_fg = if sel { t.accent_fg } else { t.ink2 };
-        let (dot_glyph, dot_fg) = if fault {
-            (
-                "● ",
+        let mut last = start_pos;
+        for (offset, (step_idx, txt)) in chips.iter().enumerate().skip(start_pos) {
+            let w = text_w(txt);
+            let reserve = if offset + 1 < chips.len() { 3 } else { 1 };
+            if x + w + reserve > max_x && offset > start_pos {
+                break;
+            }
+            last = offset;
+            let step = &guide.steps[*step_idx];
+            let sel = *step_idx == app.selected_step;
+            let fault = step_fault_code(step, app.step_outputs.get(&step.id)).is_some();
+            let (fill, fg) = if sel {
+                (t.accent, t.accent_fg)
+            } else {
+                (t.pad, t.ink2)
+            };
+            let label_style = if sel { bold(fg, fill) } else { fg_bg(fg, fill) };
+            let end = put_str(buf, x, row_y, txt, label_style, max_x);
+            // Recolour the LED (second to last cell).
+            let led_x = end.saturating_sub(2);
+            let led_fg = if fault {
                 if blink_on {
                     if sel {
                         t.accent_fg
                     } else {
-                        t.err_ink
+                        t.led_err
                     }
                 } else {
-                    chip_bg
-                },
-            )
-        } else if step.status == StepStatus::Blocked {
-            ("▲ ", if sel { t.accent_fg } else { t.warn_ink })
-        } else if step.status == StepStatus::Skipped {
-            ("○ ", if sel { t.accent_fg } else { t.muted })
-        } else if step.status == StepStatus::Done {
-            ("● ", if sel { t.accent_fg } else { t.ok_ink })
-        } else if sel {
-            ("● ", t.accent_fg)
-        } else {
-            ("● ", t.led_off)
-        };
-        let mut style = Style::default().fg(chip_fg).bg(chip_bg);
-        if sel {
-            style = style.add_modifier(Modifier::BOLD);
+                    fill
+                }
+            } else if step.status == StepStatus::Done {
+                if sel {
+                    t.accent_fg
+                } else {
+                    t.led_ok
+                }
+            } else if sel {
+                t.accent_fg
+            } else {
+                t.led_off
+            };
+            put(buf, led_x, row_y, "●", fg_bg(led_fg, fill));
+            hits.push((
+                Rect::new(x, row_y, end.saturating_sub(x), 1),
+                HitAction::SelectStep(*step_idx),
+            ));
+            x = end + 1;
         }
-        lb.push_hit(chip_txt.clone(), style, HitAction::SelectStep(*step_idx));
-        lb.push_hit(
-            dot_glyph,
-            Style::default().fg(dot_fg).bg(chip_bg),
-            HitAction::SelectStep(*step_idx),
-        );
-        lb.push(" ", base_bg);
+        if last + 1 < chips.len() && x + 1 < max_x {
+            put_str(buf, x, row_y, "›", fg_bg(t.muted, base), max_x);
+            hits.push((Rect::new(x, row_y, 1, 1), HitAction::StepNext));
+        }
+    }
+    for (rect, action) in hits {
+        app.hits.push(HitRegion { rect, action });
     }
 
-    if rendered_last + 1 < chips.len() && lb.col() + 2 <= area.width {
-        lb.push_hit(
-            "› ",
-            Style::default().fg(t.muted).bg(t.chassis_dark),
-            HitAction::StepNext,
-        );
-    }
-    lb.push_pad_to(area.width, ' ', base_bg);
-    let vl = lb.finish();
-    register_line_hits(&mut app.hits, row0.x, row0.y, row0.width, &vl.hits);
-    frame.render_widget(Paragraph::new(vl.line), row0);
-
-    // Row 1: active channel telemetry + 3-cell meter on left + compact recessed OLED pill on right
-    if area.height >= 2 {
-        let row1 = Rect::new(area.x, area.y + 1, area.width, 1);
+    // Row 2: selected channel telemetry + compact OLED stopwatch pill.
+    if area.height >= 3 {
         if let Some(step) = guide.steps.get(app.selected_step) {
             let tel = compute_channel_telemetry(app, step);
-            let (status_lbl, status_fg, _, fault) = oled_status(app);
-            let st_fg = if fault && !blink_on {
-                t.oled_muted
-            } else {
-                status_fg
-            };
-            let mmss = app.elapsed_mm_ss();
-            let pill_w = (UnicodeWidthStr::width(mmss.as_str())
-                + 2
-                + UnicodeWidthStr::width(status_lbl)
-                + 2) as u16;
-
-            let mut lb2 = LineBuilder::new();
-            lb2.push(
-                format!(
-                    " Channel {:02}/{:02}  ",
-                    app.selected_step + 1,
-                    guide.steps.len()
-                ),
-                Style::default()
-                    .fg(t.muted)
-                    .bg(t.chassis_dark)
-                    .add_modifier(Modifier::BOLD),
+            let (status, status_fg, _) = oled_status(app);
+            let y = area.y + 2;
+            let buf = frame.buffer_mut();
+            let mut x = put_str(
+                buf,
+                area.x + 1,
+                y,
+                &format!("CH {:02}/{:02}  ", app.selected_step + 1, guide.steps.len()),
+                bold(t.muted, base),
+                max_x,
             );
-            let tel_fg = if tel.is_fault {
-                t.err_ink
-            } else if tel.is_ok {
-                t.ok_ink
-            } else if tel.is_warn {
-                t.warn_ink
+            let meter_style = if tel.is_fault {
+                bold(t.led_err, base)
             } else {
-                t.ink2
+                fg_bg(t.ink2, base)
             };
-            let mut tel_style = Style::default().fg(tel_fg).bg(t.chassis_dark);
-            if tel.is_fault {
-                tel_style = tel_style.add_modifier(Modifier::BOLD);
-            }
-            lb2.push(tel.label.clone(), tel_style);
-            lb2.push("  ", base_bg);
-
-            if tel.is_skipped {
-                lb2.push("───", Style::default().fg(t.pad_border).bg(t.chassis_dark));
+            x = put_str(buf, x, y, &tel.label, meter_style, max_x);
+            x += 1;
+            let (lit, unlit) = tel.bars();
+            let bar_fg = if step.status == StepStatus::Done {
+                t.led_ok
             } else {
-                let filled_cells = tel.filled.min(tel.total);
-                let empty_cells = tel.total.saturating_sub(filled_cells);
-                let meter_fg = if tel.is_fault {
-                    t.err_ink
-                } else if tel.is_ok {
-                    t.ok_ink
-                } else {
-                    t.accent
-                };
-                if filled_cells > 0 {
-                    lb2.push(
-                        "█".repeat(filled_cells),
-                        Style::default().fg(meter_fg).bg(t.chassis_dark),
-                    );
-                }
-                if empty_cells > 0 {
-                    lb2.push(
-                        "▄".repeat(empty_cells),
-                        Style::default().fg(t.pad_border).bg(t.chassis_dark),
-                    );
-                }
-            }
-
-            let pill_x = area.width.saturating_sub(pill_w + 1);
-            if lb2.col() < pill_x {
-                lb2.push_pad_to(pill_x, ' ', base_bg);
-                lb2.push(
-                    format!(" {mmss}  "),
-                    Style::default()
-                        .fg(t.oled_ink)
-                        .bg(t.oled_bg)
-                        .add_modifier(Modifier::BOLD),
-                );
-                lb2.push(
-                    format!("{status_lbl} "),
-                    Style::default()
-                        .fg(st_fg)
-                        .bg(t.oled_bg)
-                        .add_modifier(Modifier::BOLD),
+                t.accent
+            };
+            hrun(buf, x, y, lit as u16, BAR_LIT, fg_bg(bar_fg, base));
+            hrun(
+                buf,
+                x + lit as u16,
+                y,
+                unlit as u16,
+                BAR_UNLIT,
+                fg_bg(bar_fg, base),
+            );
+            let pill = format!(" {}  {status} ", app.elapsed_mm_ss());
+            let pill_w = text_w(&pill);
+            let pill_x = max_x.saturating_sub(pill_w + 1);
+            if pill_x > x + (lit + unlit) as u16 + 1 {
+                let mmss = format!(" {}  ", app.elapsed_mm_ss());
+                let after = put_str(buf, pill_x, y, &mmss, bold(t.oled_ink, t.oled_bg), max_x);
+                put_str(
+                    buf,
+                    after,
+                    y,
+                    &format!("{status} "),
+                    bold(status_fg, t.oled_bg),
+                    max_x,
                 );
             }
-            lb2.push_pad_to(area.width, ' ', base_bg);
-            frame.render_widget(Paragraph::new(lb2.finish().line), row1);
         }
-    }
-
-    // Row 2: machined bezel seam
-    if area.height >= 3 {
-        draw_heavy_rule_row(
-            frame.buffer_mut(),
-            area.x,
-            area.y + 2,
-            area.width,
-            t.bezel,
-            t.chassis_dark,
-        );
     }
 }

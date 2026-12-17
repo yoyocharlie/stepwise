@@ -566,7 +566,11 @@ pub fn exec_step_status(
     guide.push_message(
         OledRole::Sys,
         Some(step_id),
-        format!("Step {:02} marked {}", idx + 1, status),
+        format!(
+            "CH {:02} MARKED {}",
+            idx + 1,
+            status.to_string().to_uppercase()
+        ),
     );
     store
         .save_guide(&mut guide)
@@ -650,7 +654,7 @@ pub fn exec_add_step(
     guide.push_message(
         OledRole::Sys,
         Some(step_id.clone()),
-        format!("Added step {:02}: {}", insert_idx + 1, title),
+        format!("CH {:02} ADDED // {}", insert_idx + 1, title),
     );
     if let Some(note) = agent_note
         .as_deref()
@@ -697,7 +701,7 @@ pub fn exec_update_step(
         guide.push_message(
             OledRole::Sys,
             Some(step_id.clone()),
-            format!("Updated step {:02} ({})", idx + 1, fields_str),
+            format!("CH {:02} PATCHED // {}", idx + 1, fields_str.to_uppercase()),
         );
     }
     if let Some(note) = patched_note
@@ -897,11 +901,11 @@ mod tests {
 
         let saved = store.load_guide("cloudflare-dns-setup").unwrap();
         assert_eq!(saved.messages.len(), 4);
-        assert_eq!(saved.messages[0].text, "Step 01 marked done");
+        assert_eq!(saved.messages[0].text, "CH 01 MARKED DONE");
         assert_eq!(saved.messages[1].role, OledRole::Claude);
         assert_eq!(saved.messages[1].text, "Use Full (strict) mode");
-        assert_eq!(saved.messages[2].text, "Added step 02: Run dig check");
-        assert_eq!(saved.messages[3].text, "Updated step 02 (expect)");
+        assert_eq!(saved.messages[2].text, "CH 02 ADDED // Run dig check");
+        assert_eq!(saved.messages[3].text, "CH 02 PATCHED // EXPECT");
 
         let list_txt = exec_list(&store, false).unwrap();
         assert!(list_txt.contains("cloudflare-dns-setup"));

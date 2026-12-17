@@ -1,14 +1,16 @@
 use crate::ui::app::{App, HitAction, HitRegion, Mode};
+use crate::ui::hw::{
+    bold, fg_bg, hrun, put, put_str, text_w, KEY_SHADOW, LEFT_HAIRLINE, RIGHT_HAIRLINE,
+    TOP_HAIRLINE,
+};
 use crate::ui::text::{
     fill_rect, pad_or_truncate, register_line_hits, render_input_with_cursor, truncate_display,
     LineBuilder,
 };
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Block, BorderType, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
-};
+use ratatui::text::Line;
+use ratatui::widgets::{Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
 use ratatui::Frame;
 
 pub fn render_modal(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -34,6 +36,9 @@ fn centered_rect(area: Rect, max_w: u16, max_h: u16) -> Rect {
     Rect::new(x, y, w, h)
 }
 
+/// Draws a modal as a large hardware pad: side hairlines in the ring cells just outside the
+/// fill, a top hairline row, a title strip, and an accent key-shadow along the bottom, plus a
+/// hard offset drop shadow. Returns the interior content rect (fill colour `modal_fill`).
 #[allow(clippy::too_many_arguments)]
 fn prepare_modal_frame(
     frame: &mut Frame,
@@ -46,6 +51,7 @@ fn prepare_modal_frame(
     border_fg: Color,
 ) -> Rect {
     let t = app.theme;
+    let fill = modal_fill(app);
 
     // Modal hit-gating: clicking anywhere outside modal closes it without firing background pads;
     // clicking dead interior space hits Noop so modal stays open.
@@ -59,57 +65,129 @@ fn prepare_modal_frame(
     });
 
     frame.render_widget(Clear, modal);
-    fill_rect(frame.buffer_mut(), modal, t.chassis_dark);
+    let ring = t.chassis;
+    fill_rect(frame.buffer_mut(), modal, ring);
+    if modal.width < 6 || modal.height < 4 {
+        return Rect::default();
+    }
+    let fill_rect_area = Rect::new(modal.x + 1, modal.y, modal.width - 2, modal.height);
+    fill_rect(frame.buffer_mut(), fill_rect_area, fill);
 
-    // Brutalist offset drop shadow (right + bottom edge)
+    let shadow = if t.no_color { border_fg } else { t.accent };
+    {
+        let buf = frame.buffer_mut();
+        for y in modal.y..modal.y + modal.height {
+            put(buf, modal.x, y, RIGHT_HAIRLINE, fg_bg(border_fg, ring));
+            put(
+                buf,
+                modal.x + modal.width - 1,
+                y,
+                LEFT_HAIRLINE,
+                fg_bg(border_fg, ring),
+            );
+        }
+        hrun(
+            buf,
+            fill_rect_area.x,
+            modal.y,
+            fill_rect_area.width,
+            TOP_HAIRLINE,
+            fg_bg(border_fg, fill),
+        );
+        hrun(
+            buf,
+            fill_rect_area.x,
+            modal.y + modal.height - 1,
+            fill_rect_area.width,
+            KEY_SHADOW,
+            fg_bg(shadow, fill),
+        );
+    }
+
+    // Hard offset drop shadow (right + bottom edge)
     if !t.no_color {
-        let shadow_bg = if t.is_light { t.ink } else { t.pad_shadow };
-        let sh_right_x = modal.x.saturating_add(modal.width);
-        let sh_bot_y = modal.y.saturating_add(modal.height);
-        if sh_right_x < full_area.x.saturating_add(full_area.width) && modal.height >= 2 {
+        let shadow_bg = if t.is_light { t.ink } else { t.chassis_dark };
+        let right_x = modal.x.saturating_add(modal.width);
+        let bot_y = modal.y.saturating_add(modal.height);
+        let max_x = full_area.x.saturating_add(full_area.width);
+        let max_y = full_area.y.saturating_add(full_area.height);
+        if right_x < max_x && modal.height >= 2 {
+            let h = modal.height.min(max_y.saturating_sub(modal.y + 1));
             fill_rect(
                 frame.buffer_mut(),
-                Rect::new(sh_right_x, modal.y + 1, 1, modal.height),
+                Rect::new(right_x, modal.y + 1, 1, h),
                 shadow_bg,
             );
         }
-        if sh_bot_y < full_area.y.saturating_add(full_area.height) && modal.width >= 2 {
-            let bot_w = modal.width.min(
-                full_area
-                    .x
-                    .saturating_add(full_area.width)
-                    .saturating_sub(modal.x + 1),
-            );
+        if bot_y < max_y && modal.width >= 2 {
+            let w = modal.width.min(max_x.saturating_sub(modal.x + 1));
             fill_rect(
                 frame.buffer_mut(),
-                Rect::new(modal.x + 1, sh_bot_y, bot_w, 1),
+                Rect::new(modal.x + 1, bot_y, w, 1),
                 shadow_bg,
             );
         }
     }
 
-    let block = Block::default()
-        .title(Line::from(vec![
-            Span::styled(stamp.to_string(), stamp_style),
-            Span::styled(
-                format!(" {title} "),
-                Style::default()
-                    .fg(t.ink)
-                    .bg(t.chassis_dark)
-                    .add_modifier(Modifier::BOLD),
+    // Title strip: stamp + engraved title, close key on the right.
+    let title_y = modal.y + 1;
+    let inner_x = fill_rect_area.x + 1;
+    let inner_w = fill_rect_area.width.saturating_sub(2);
+    let close = "[ESC] CLOSE";
+    let close_w = text_w(close);
+    let close_x = inner_x + inner_w.saturating_sub(close_w);
+    {
+        let buf = frame.buffer_mut();
+        let x = put_str(buf, inner_x, title_y, stamp, stamp_style, close_x);
+        put_str(
+            buf,
+            x + 1,
+            title_y,
+            &truncate_display(
+                &title.to_uppercase(),
+                inner_w.saturating_sub(close_w + 8) as usize,
             ),
-        ]))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Thick)
-        .border_style(Style::default().fg(border_fg).bg(t.chassis_dark));
-    let inner = block.inner(modal);
-    frame.render_widget(block, modal);
-    inner
+            bold(t.ink, fill),
+            close_x,
+        );
+        put_str(
+            buf,
+            close_x,
+            title_y,
+            close,
+            fg_bg(t.muted, fill),
+            close_x + close_w,
+        );
+    }
+    app.hits.push(HitRegion {
+        rect: Rect::new(close_x, title_y, close_w, 1),
+        action: HitAction::CloseModal,
+    });
+    // Rule under the title strip
+    hrun(
+        frame.buffer_mut(),
+        inner_x,
+        title_y + 1,
+        inner_w,
+        TOP_HAIRLINE,
+        fg_bg(t.bezel, fill),
+    );
+
+    Rect::new(
+        inner_x,
+        title_y + 2,
+        inner_w,
+        modal.height.saturating_sub(4),
+    )
+}
+
+fn modal_fill(app: &App) -> Color {
+    app.theme.pad
 }
 
 fn render_help_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     let t = app.theme;
-    let modal = centered_rect(area, 76, 22);
+    let modal = centered_rect(area, 94, 22);
     let inner = prepare_modal_frame(
         frame,
         app,
@@ -184,7 +262,7 @@ fn render_help_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         app.help_scroll = max_scroll;
     }
 
-    let bg = t.chassis_dark;
+    let bg = modal_fill(app);
     let key_col_w = 23u16.min(inner.width / 2);
     let desc_w = inner.width.saturating_sub(key_col_w + 3) as usize;
 
@@ -221,21 +299,19 @@ fn render_help_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
             .begin_symbol(None)
             .end_symbol(None)
-            .track_symbol(Some("│"))
-            .thumb_symbol("┃")
+            .track_symbol(Some("▕"))
+            .thumb_symbol("▐")
             .thumb_style(Style::default().fg(t.muted).bg(bg))
             .track_style(Style::default().fg(t.bezel).bg(bg));
         frame.render_stateful_widget(scrollbar, list_area, &mut sb_state);
     }
 
-    // Bottom close button row
+    // Bottom hint row (the close key lives in the title strip)
     let foot_y = inner.y + inner.height - 1;
     let mut flb = LineBuilder::new();
     flb.push(" ", Style::default().bg(bg));
-    flb.push_hit(" Esc  Close ", t.accent_keycap(), HitAction::CloseModal);
-    flb.push("  ", Style::default().bg(bg));
     flb.push(
-        "j/k scroll  click outside to dismiss",
+        "[J/K] SCROLL  //  CLICK OUTSIDE TO DISMISS",
         Style::default().fg(t.muted).bg(bg),
     );
     flb.push_pad_to(inner.width, ' ', Style::default().bg(bg));
@@ -259,11 +335,22 @@ fn render_note_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     };
     let buffer = buffer.clone();
 
-    let modal = centered_rect(area, 68, 7);
+    let modal = centered_rect(area, 68, 9);
+    let ch = app.selected_step + 1;
     let (stamp, stamp_style, title, border_fg) = if mark_blocked {
-        (" ▲ ", t.warn_keycap(), "Blocker reason", t.warn_ink)
+        (
+            " ▲ ",
+            t.warn_keycap(),
+            format!("CH {ch:02} // BLOCKER REASON"),
+            t.warn_ink,
+        )
     } else {
-        (" ◆ ", t.accent_keycap(), "Channel note", t.accent)
+        (
+            " ◆ ",
+            t.accent_keycap(),
+            format!("CH {ch:02} // CHANNEL NOTE"),
+            t.accent,
+        )
     };
     let inner = prepare_modal_frame(
         frame,
@@ -272,7 +359,7 @@ fn render_note_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         modal,
         stamp,
         stamp_style,
-        title,
+        &title,
         border_fg,
     );
 
@@ -280,11 +367,11 @@ fn render_note_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
-    let bg = t.chassis_dark;
+    let bg = modal_fill(app);
     let prompt = if mark_blocked {
-        "Describe what is blocking this channel (alerts Claude on Enter):"
+        "WHAT IS BLOCKING THIS CHANNEL? [ENTER] ALERTS CLAUDE"
     } else {
-        "Add a note for this channel:"
+        "ADD A NOTE FOR THIS CHANNEL"
     };
 
     let field_w = inner.width.saturating_sub(4) as usize;
@@ -337,7 +424,7 @@ fn render_note_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         let mut lb = LineBuilder::new();
         lb.push(" ", Style::default().bg(bg));
         lb.push(
-            "Enter save  Esc cancel  Ctrl+u clear  Ctrl+k kill",
+            "[ENTER] STORE  [ESC] CANCEL  [CTRL+U] CLEAR  [CTRL+K] KILL",
             Style::default().fg(t.muted).bg(bg),
         );
         lb.push_pad_to(inner.width, ' ', Style::default().bg(bg));
@@ -375,7 +462,7 @@ fn render_picker_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
-    let bg = t.chassis_dark;
+    let bg = modal_fill(app);
     let selected_summary = guides_clone
         .get(selected)
         .and_then(|g| g.summary.as_deref())
@@ -396,7 +483,7 @@ fn render_picker_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     if guides_clone.is_empty() {
         let mut lb = LineBuilder::new();
         lb.push(
-            " No saved guides",
+            " NO SAVED GUIDES",
             Style::default().fg(t.oled_muted).bg(t.oled_bg),
         );
         lb.push_pad_to(inner.width, ' ', Style::default().bg(t.oled_bg));
@@ -485,10 +572,9 @@ fn render_picker_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     let foot_y = inner.y + inner.height - 1;
     let mut flb = LineBuilder::new();
     flb.push(
-        " j/k select  Enter open  ",
+        " [J/K] SELECT  [ENTER] LOAD UNIT  //  CLICK OUTSIDE TO DISMISS",
         Style::default().fg(t.muted).bg(bg),
     );
-    flb.push_hit(" Esc  Close ", t.accent_keycap(), HitAction::CloseModal);
     flb.push_pad_to(inner.width, ' ', Style::default().bg(bg));
     let vl = flb.finish();
     register_line_hits(&mut app.hits, inner.x, foot_y, inner.width, &vl.hits);
