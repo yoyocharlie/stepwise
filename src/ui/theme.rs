@@ -143,7 +143,6 @@ pub struct Theme {
     pub err_ink: Color,
     pub warn_ink: Color,
     pub ok_shadow: Color,
-    pub err_shadow: Color,
     pub led_ok_fg: Color,
     pub led_warn_fg: Color,
 }
@@ -198,7 +197,6 @@ impl Theme {
                         err_ink: Color::Reset,
                         warn_ink: Color::Reset,
                         ok_shadow: Color::Reset,
-                        err_shadow: Color::Reset,
                         led_ok_fg: Color::Reset,
                         led_warn_fg: Color::Reset,
                     }
@@ -236,7 +234,6 @@ impl Theme {
                         err_ink: Color::Red,
                         warn_ink: Color::Yellow,
                         ok_shadow: Color::DarkGray,
-                        err_shadow: Color::DarkGray,
                         led_ok_fg: Color::Black,
                         led_warn_fg: Color::Black,
                     }
@@ -246,36 +243,35 @@ impl Theme {
                 is_light: false,
                 is_ansi: false,
                 no_color: false,
-                chassis: Color::Rgb(30, 30, 27),
-                chassis_dark: Color::Rgb(21, 21, 19),
-                bezel: Color::Rgb(62, 62, 56),
-                pad: Color::Rgb(45, 45, 41),
-                pad_hover: Color::Rgb(58, 58, 52),
-                pad_border: Color::Rgb(92, 92, 84),
-                pad_shadow: Color::Rgb(7, 7, 6),
-                ink: Color::Rgb(242, 242, 236),
-                ink2: Color::Rgb(196, 196, 187),
-                muted: Color::Rgb(140, 140, 132),
+                chassis: Color::Rgb(27, 27, 25),
+                chassis_dark: Color::Rgb(20, 20, 18),
+                bezel: Color::Rgb(54, 54, 49),
+                pad: Color::Rgb(36, 36, 33),
+                pad_hover: Color::Rgb(46, 46, 42),
+                pad_border: Color::Rgb(72, 72, 66),
+                pad_shadow: Color::Rgb(12, 12, 11),
+                ink: Color::Rgb(234, 234, 227),
+                ink2: Color::Rgb(181, 181, 172),
+                muted: Color::Rgb(122, 122, 114),
                 accent: Color::Rgb(255, 77, 0),
-                accent_deep: Color::Rgb(166, 46, 0),
+                accent_deep: Color::Rgb(179, 54, 0),
                 accent_fg: Color::Rgb(255, 255, 255),
-                accent_oled: Color::Rgb(255, 96, 38),
+                accent_oled: Color::Rgb(255, 77, 0),
                 oled_bg: Color::Rgb(8, 9, 8),
-                oled_panel: Color::Rgb(18, 20, 17),
-                oled_rule: Color::Rgb(54, 58, 52),
+                oled_panel: Color::Rgb(17, 18, 16),
+                oled_rule: Color::Rgb(42, 46, 40),
                 oled_ink: Color::Rgb(242, 244, 238),
-                oled_muted: Color::Rgb(126, 134, 123),
-                oled_fault_bg: Color::Rgb(43, 16, 16),
-                oled_confirm_bg: Color::Rgb(36, 20, 11),
+                oled_muted: Color::Rgb(115, 122, 112),
+                oled_fault_bg: Color::Rgb(42, 14, 14),
+                oled_confirm_bg: Color::Rgb(31, 18, 12),
                 led_ok: Color::Rgb(44, 224, 117),
-                led_err: Color::Rgb(255, 68, 68),
+                led_err: Color::Rgb(255, 64, 64),
                 led_warn: Color::Rgb(255, 176, 32),
-                led_off: Color::Rgb(86, 86, 78),
+                led_off: Color::Rgb(68, 68, 63),
                 ok_ink: Color::Rgb(44, 224, 117),
-                err_ink: Color::Rgb(255, 77, 77),
+                err_ink: Color::Rgb(255, 64, 64),
                 warn_ink: Color::Rgb(255, 176, 32),
-                ok_shadow: Color::Rgb(17, 115, 58),
-                err_shadow: Color::Rgb(150, 26, 26),
+                ok_shadow: Color::Rgb(20, 130, 66),
                 led_ok_fg: Color::Rgb(4, 26, 11),
                 led_warn_fg: Color::Rgb(26, 16, 0),
             },
@@ -283,36 +279,35 @@ impl Theme {
                 is_light: false,
                 is_ansi: false,
                 no_color: false,
-                chassis: Color::Rgb(22, 31, 27),
-                chassis_dark: Color::Rgb(15, 22, 19),
-                bezel: Color::Rgb(52, 76, 66),
-                pad: Color::Rgb(35, 49, 43),
-                pad_hover: Color::Rgb(46, 64, 56),
-                pad_border: Color::Rgb(76, 108, 94),
-                pad_shadow: Color::Rgb(5, 8, 7),
-                ink: Color::Rgb(224, 242, 233),
-                ink2: Color::Rgb(168, 198, 184),
-                muted: Color::Rgb(120, 152, 138),
+                chassis: Color::Rgb(20, 25, 23),
+                chassis_dark: Color::Rgb(15, 20, 18),
+                bezel: Color::Rgb(46, 62, 55),
+                pad: Color::Rgb(26, 34, 31),
+                pad_hover: Color::Rgb(35, 46, 42),
+                pad_border: Color::Rgb(58, 80, 71),
+                pad_shadow: Color::Rgb(8, 11, 10),
+                ink: Color::Rgb(217, 237, 227),
+                ink2: Color::Rgb(156, 184, 170),
+                muted: Color::Rgb(100, 125, 113),
                 accent: Color::Rgb(245, 158, 11),
-                accent_deep: Color::Rgb(156, 98, 4),
+                accent_deep: Color::Rgb(161, 98, 7),
                 accent_fg: Color::Rgb(20, 14, 2),
-                accent_oled: Color::Rgb(251, 191, 36),
+                accent_oled: Color::Rgb(245, 158, 11),
                 oled_bg: Color::Rgb(6, 10, 8),
-                oled_panel: Color::Rgb(13, 22, 18),
-                oled_rule: Color::Rgb(48, 74, 62),
+                oled_panel: Color::Rgb(12, 20, 16),
+                oled_rule: Color::Rgb(36, 58, 47),
                 oled_ink: Color::Rgb(209, 250, 229),
-                oled_muted: Color::Rgb(104, 145, 125),
+                oled_muted: Color::Rgb(92, 130, 112),
                 oled_fault_bg: Color::Rgb(43, 17, 23),
                 oled_confirm_bg: Color::Rgb(36, 27, 8),
                 led_ok: Color::Rgb(52, 211, 153),
                 led_err: Color::Rgb(251, 113, 133),
                 led_warn: Color::Rgb(251, 191, 36),
-                led_off: Color::Rgb(68, 96, 84),
+                led_off: Color::Rgb(47, 64, 56),
                 ok_ink: Color::Rgb(52, 211, 153),
                 err_ink: Color::Rgb(251, 113, 133),
                 warn_ink: Color::Rgb(251, 191, 36),
-                ok_shadow: Color::Rgb(20, 112, 80),
-                err_shadow: Color::Rgb(150, 38, 56),
+                ok_shadow: Color::Rgb(22, 124, 88),
                 led_ok_fg: Color::Rgb(4, 26, 11),
                 led_warn_fg: Color::Rgb(26, 16, 0),
             },
@@ -320,36 +315,35 @@ impl Theme {
                 is_light: true,
                 is_ansi: false,
                 no_color: false,
-                chassis: Color::Rgb(227, 227, 220),
-                chassis_dark: Color::Rgb(212, 212, 203),
-                bezel: Color::Rgb(162, 162, 152),
-                pad: Color::Rgb(247, 247, 242),
-                pad_hover: Color::Rgb(255, 255, 252),
-                pad_border: Color::Rgb(146, 146, 136),
-                pad_shadow: Color::Rgb(118, 118, 108),
-                ink: Color::Rgb(24, 24, 22),
-                ink2: Color::Rgb(66, 66, 61),
-                muted: Color::Rgb(99, 99, 92),
+                chassis: Color::Rgb(229, 229, 223),
+                chassis_dark: Color::Rgb(216, 216, 209),
+                bezel: Color::Rgb(199, 199, 191),
+                pad: Color::Rgb(243, 243, 238),
+                pad_hover: Color::Rgb(250, 250, 247),
+                pad_border: Color::Rgb(184, 184, 175),
+                pad_shadow: Color::Rgb(163, 163, 153),
+                ink: Color::Rgb(26, 26, 24),
+                ink2: Color::Rgb(70, 70, 66),
+                muted: Color::Rgb(112, 112, 106),
                 accent: Color::Rgb(255, 68, 0),
-                accent_deep: Color::Rgb(176, 44, 0),
+                accent_deep: Color::Rgb(196, 52, 0),
                 accent_fg: Color::Rgb(255, 255, 255),
-                accent_oled: Color::Rgb(255, 85, 26),
-                oled_bg: Color::Rgb(15, 16, 14),
-                oled_panel: Color::Rgb(24, 26, 23),
-                oled_rule: Color::Rgb(62, 66, 60),
+                accent_oled: Color::Rgb(255, 68, 0),
+                oled_bg: Color::Rgb(16, 17, 15),
+                oled_panel: Color::Rgb(23, 25, 22),
+                oled_rule: Color::Rgb(48, 52, 46),
                 oled_ink: Color::Rgb(240, 242, 236),
-                oled_muted: Color::Rgb(138, 146, 135),
-                oled_fault_bg: Color::Rgb(43, 18, 18),
-                oled_confirm_bg: Color::Rgb(36, 22, 13),
+                oled_muted: Color::Rgb(126, 133, 123),
+                oled_fault_bg: Color::Rgb(42, 14, 14),
+                oled_confirm_bg: Color::Rgb(31, 18, 12),
                 led_ok: Color::Rgb(34, 211, 102),
-                led_err: Color::Rgb(255, 56, 56),
-                led_warn: Color::Rgb(255, 160, 20),
-                led_off: Color::Rgb(158, 158, 148),
-                ok_ink: Color::Rgb(19, 134, 65),
-                err_ink: Color::Rgb(204, 28, 28),
-                warn_ink: Color::Rgb(164, 88, 0),
-                ok_shadow: Color::Rgb(15, 110, 52),
-                err_shadow: Color::Rgb(160, 22, 22),
+                led_err: Color::Rgb(255, 51, 51),
+                led_warn: Color::Rgb(255, 153, 0),
+                led_off: Color::Rgb(168, 168, 159),
+                ok_ink: Color::Rgb(21, 153, 71),
+                err_ink: Color::Rgb(214, 34, 34),
+                warn_ink: Color::Rgb(176, 98, 0),
+                ok_shadow: Color::Rgb(18, 138, 64),
                 led_ok_fg: Color::Rgb(4, 26, 11),
                 led_warn_fg: Color::Rgb(26, 16, 0),
             },
@@ -463,36 +457,36 @@ mod tests {
         let chalk = Theme::from_mode_with_no_color(ThemeMode::Chalk, false);
         assert!(chalk.is_light);
         assert!(!chalk.is_ansi);
-        assert_eq!(chalk.chassis, Color::Rgb(227, 227, 220));
-        assert_eq!(chalk.chassis_dark, Color::Rgb(212, 212, 203));
-        assert_eq!(chalk.bezel, Color::Rgb(162, 162, 152));
-        assert_eq!(chalk.pad, Color::Rgb(247, 247, 242));
-        assert_eq!(chalk.pad_border, Color::Rgb(146, 146, 136));
-        assert_eq!(chalk.pad_shadow, Color::Rgb(118, 118, 108));
-        assert_eq!(chalk.oled_bg, Color::Rgb(15, 16, 14));
-        assert_eq!(chalk.oled_rule, Color::Rgb(62, 66, 60));
+        assert_eq!(chalk.chassis, Color::Rgb(229, 229, 223));
+        assert_eq!(chalk.chassis_dark, Color::Rgb(216, 216, 209));
+        assert_eq!(chalk.bezel, Color::Rgb(199, 199, 191));
+        assert_eq!(chalk.pad, Color::Rgb(243, 243, 238));
+        assert_eq!(chalk.pad_border, Color::Rgb(184, 184, 175));
+        assert_eq!(chalk.pad_shadow, Color::Rgb(163, 163, 153));
+        assert_eq!(chalk.oled_bg, Color::Rgb(16, 17, 15));
+        assert_eq!(chalk.oled_rule, Color::Rgb(48, 52, 46));
         assert_eq!(chalk.accent, Color::Rgb(255, 68, 0));
 
         let carbon = Theme::from_mode_with_no_color(ThemeMode::Carbon, false);
         assert!(!carbon.is_light);
-        assert_eq!(carbon.chassis, Color::Rgb(30, 30, 27));
-        assert_eq!(carbon.chassis_dark, Color::Rgb(21, 21, 19));
-        assert_eq!(carbon.bezel, Color::Rgb(62, 62, 56));
-        assert_eq!(carbon.pad, Color::Rgb(45, 45, 41));
-        assert_eq!(carbon.pad_border, Color::Rgb(92, 92, 84));
-        assert_eq!(carbon.pad_shadow, Color::Rgb(7, 7, 6));
+        assert_eq!(carbon.chassis, Color::Rgb(27, 27, 25));
+        assert_eq!(carbon.chassis_dark, Color::Rgb(20, 20, 18));
+        assert_eq!(carbon.bezel, Color::Rgb(54, 54, 49));
+        assert_eq!(carbon.pad, Color::Rgb(36, 36, 33));
+        assert_eq!(carbon.pad_border, Color::Rgb(72, 72, 66));
+        assert_eq!(carbon.pad_shadow, Color::Rgb(12, 12, 11));
         assert_eq!(carbon.oled_bg, Color::Rgb(8, 9, 8));
-        assert_eq!(carbon.oled_rule, Color::Rgb(54, 58, 52));
+        assert_eq!(carbon.oled_rule, Color::Rgb(42, 46, 40));
 
         let phosphor = Theme::from_mode_with_no_color(ThemeMode::Phosphor, false);
         assert!(!phosphor.is_light);
-        assert_eq!(phosphor.chassis, Color::Rgb(22, 31, 27));
-        assert_eq!(phosphor.chassis_dark, Color::Rgb(15, 22, 19));
-        assert_eq!(phosphor.bezel, Color::Rgb(52, 76, 66));
-        assert_eq!(phosphor.pad, Color::Rgb(35, 49, 43));
-        assert_eq!(phosphor.pad_border, Color::Rgb(76, 108, 94));
-        assert_eq!(phosphor.pad_shadow, Color::Rgb(5, 8, 7));
-        assert_eq!(phosphor.oled_rule, Color::Rgb(48, 74, 62));
+        assert_eq!(phosphor.chassis, Color::Rgb(20, 25, 23));
+        assert_eq!(phosphor.chassis_dark, Color::Rgb(15, 20, 18));
+        assert_eq!(phosphor.bezel, Color::Rgb(46, 62, 55));
+        assert_eq!(phosphor.pad, Color::Rgb(26, 34, 31));
+        assert_eq!(phosphor.pad_border, Color::Rgb(58, 80, 71));
+        assert_eq!(phosphor.pad_shadow, Color::Rgb(8, 11, 10));
+        assert_eq!(phosphor.oled_rule, Color::Rgb(36, 58, 47));
         assert_eq!(phosphor.accent, Color::Rgb(245, 158, 11));
 
         let no_col = Theme::from_mode_with_no_color(ThemeMode::Ansi, true);

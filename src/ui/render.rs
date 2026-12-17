@@ -33,7 +33,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
 
     let top_h: u16 = if area.height >= 38 {
         4
-    } else if area.height >= 26 {
+    } else if area.height >= 28 {
         3
     } else {
         2
@@ -914,21 +914,33 @@ mod tests {
             if expect_full_5row {
                 assert!(txt.contains("CH 01"), "missing physical CH 01 at {w}x{h}");
             }
-            assert!(txt.contains('▁'), "missing flush top keycap rim at {w}x{h}");
+            assert!(txt.contains('┌'), "missing seamless top box rim at {w}x{h}");
             assert!(
-                txt.contains('▏'),
-                "missing flush left keycap rim at {w}x{h}"
-            );
-            assert!(txt.contains('▌'), "missing right 3D shadow wall at {w}x{h}");
-            assert!(txt.contains('▀'), "missing bottom 3D keycap lip at {w}x{h}");
-            assert!(
-                txt.contains('▘'),
-                "missing bottom-right 3D corner at {w}x{h}"
+                txt.contains('│'),
+                "missing seamless side box wall at {w}x{h}"
             );
             assert!(
-                txt.contains('▗'),
-                "missing recessed stopwatch bezel at {w}x{h}"
+                txt.contains('┕'),
+                "missing seamless thick bottom lip corner at {w}x{h}"
             );
+            assert!(
+                txt.contains('━'),
+                "missing seamless thick bottom lip bar at {w}x{h}"
+            );
+            assert!(
+                txt.contains('┏'),
+                "missing recessed stopwatch heavy bezel at {w}x{h}"
+            );
+            assert!(
+                txt.contains('┗'),
+                "missing recessed stopwatch bottom bezel at {w}x{h}"
+            );
+            for forbidden in ['▁', '▏', '▘', '▗', '▖', '▝'] {
+                assert!(
+                    !txt.contains(forbidden),
+                    "unexpected block/quadrant border glyph {forbidden:?} at {w}x{h}"
+                );
+            }
         }
 
         // Narrow horizontal rack below 78 cols

@@ -55,36 +55,6 @@ fn escape_html(s: &str) -> String {
     out
 }
 
-fn block_cell_gradient(sym: &str, fg: &str, bg: &str) -> Option<String> {
-    // Match real terminal emulators (iTerm2, Ghostty, Kitty, WezTerm, Alacritty),
-    // which draw Unicode block elements flush across 100% of the cell box with zero gaps.
-    let css = match sym {
-        "█" => format!("background:{fg};"),
-        "▀" => format!("background:linear-gradient(to bottom,{fg} 50%,{bg} 50%);"),
-        "▄" => format!("background:linear-gradient(to bottom,{bg} 50%,{fg} 50%);"),
-        "▁" => format!("background:linear-gradient(to bottom,{bg} 86%,{fg} 86%);"),
-        "▔" => format!("background:linear-gradient(to bottom,{fg} 14%,{bg} 14%);"),
-        "▌" => format!("background:linear-gradient(to right,{fg} 50%,{bg} 50%);"),
-        "▐" => format!("background:linear-gradient(to right,{bg} 50%,{fg} 50%);"),
-        "▏" => format!("background:linear-gradient(to right,{fg} 16%,{bg} 16%);"),
-        "▎" => format!("background:linear-gradient(to right,{fg} 28%,{bg} 28%);"),
-        "▘" => format!(
-            "background:linear-gradient(to right,{fg} 50%,transparent 50%) top/100% 50% no-repeat,{bg};"
-        ),
-        "▝" => format!(
-            "background:linear-gradient(to right,transparent 50%,{fg} 50%) top/100% 50% no-repeat,{bg};"
-        ),
-        "▖" => format!(
-            "background:linear-gradient(to right,{fg} 50%,transparent 50%) bottom/100% 50% no-repeat,{bg};"
-        ),
-        "▗" => format!(
-            "background:linear-gradient(to right,transparent 50%,{fg} 50%) bottom/100% 50% no-repeat,{bg};"
-        ),
-        _ => return None,
-    };
-    Some(css)
-}
-
 pub fn buffer_to_html(buf: &Buffer, title: &str, subtitle: &str) -> String {
     let area = buf.area;
     let mut rows_html = String::new();
@@ -137,12 +107,7 @@ pub fn buffer_to_html(buf: &Buffer, title: &str, subtitle: &str) -> String {
             let bg = color_to_css(bg_c, "#10110f");
             let step = UnicodeWidthStr::width(sym).max(1) as u16;
 
-            if let Some(block_css) = block_cell_gradient(sym, &fg, &bg) {
-                flush(&mut rows_html, &mut cur_style, &mut cur_text);
-                rows_html.push_str(&format!(
-                    "<span class=\"cell\" style=\"{block_css}\"> </span>"
-                ));
-            } else if !sym.is_ascii() {
+            if !sym.is_ascii() {
                 flush(&mut rows_html, &mut cur_style, &mut cur_text);
                 let mut css = format!("color:{fg};background:{bg};width:{step}ch;");
                 if bold {

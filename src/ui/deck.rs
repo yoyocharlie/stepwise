@@ -4,7 +4,7 @@ use crate::model::{
 use crate::ui::app::{App, Focus, HitAction, HitRegion, HwMode, Mode};
 use crate::ui::runner::{RunKind, StepRuntimeOutputs};
 use crate::ui::text::{
-    fill_rect, keycap_lip_line, keycap_top_line, merge_virtual_lines, pad_or_truncate,
+    fill_rect, frame_lip_line, frame_top_line, merge_virtual_lines, pad_or_truncate,
     register_line_hits, render_input_with_cursor, truncate_display, truncate_mid, wrap_text,
     LineBuilder, VirtualLine,
 };
@@ -137,12 +137,6 @@ fn blank_chassis(w: u16, t: Theme) -> VirtualLine {
     lb.finish()
 }
 
-fn lip_line(w: u16, fg: Color, bg: Color) -> VirtualLine {
-    let mut lb = LineBuilder::new();
-    lb.push("▀".repeat(w as usize), Style::default().fg(fg).bg(bg));
-    lb.finish()
-}
-
 fn kind_display(kind: CopyKind) -> &'static str {
     match kind {
         CopyKind::Command => "Command",
@@ -166,39 +160,16 @@ fn kind_tag_lower(kind: CopyKind) -> &'static str {
 struct FramedCard {
     lines: Vec<VirtualLine>,
     border_fg: Color,
-    shadow_fg: Color,
     card_bg: Color,
 }
 
-fn push_left_rim(lb: &mut LineBuilder, border_fg: Color, card_bg: Color, hit: Option<HitAction>) {
+fn push_wall(lb: &mut LineBuilder, border_fg: Color, card_bg: Color, hit: Option<HitAction>) {
     let s = Style::default().fg(border_fg).bg(card_bg);
     if let Some(action) = hit {
-        lb.push_hit("▏", s, action);
+        lb.push_hit("│", s, action);
     } else {
-        lb.push("▏", s);
+        lb.push("│", s);
     }
-}
-
-fn push_right_shadow(
-    lb: &mut LineBuilder,
-    shadow_fg: Color,
-    surround_bg: Color,
-    hit: Option<HitAction>,
-) {
-    let s = Style::default().fg(shadow_fg).bg(surround_bg);
-    if let Some(action) = hit {
-        lb.push_hit("▌", s, action);
-    } else {
-        lb.push("▌", s);
-    }
-}
-
-struct InlineButtonSpec {
-    start_col: u16,
-    total_w: u16,
-    lip_fg: Color,
-    shadow_fg: Color,
-    action: HitAction,
 }
 
 fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> Vec<VirtualLine> {
@@ -214,7 +185,7 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
         if guide.all_finished() {
             let bg = t.chassis_dark;
             let send_btn = " S  Send to Claude ";
-            let send_w = UnicodeWidthStr::width(send_btn) as u16 + 2;
+            let send_w = UnicodeWidthStr::width(send_btn) as u16;
             let summary = format!(
                 " All {} steps complete ({})",
                 guide.steps.len(),
@@ -235,24 +206,19 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
                 ' ',
                 Style::default().bg(bg),
             );
-            lb.push_hit(
-                "▏",
-                Style::default().fg(t.accent).bg(t.accent),
-                HitAction::RequestHandoff,
-            );
             lb.push_hit(send_btn, t.accent_keycap(), HitAction::RequestHandoff);
-            lb.push_hit(
-                "▌",
-                Style::default().fg(t.accent_deep).bg(bg),
-                HitAction::RequestHandoff,
-            );
             lb.push(" ", Style::default().bg(bg));
             out.push(lb.finish());
-            out.push(lip_line(width, t.ok_ink, t.chassis));
+            let mut bot = LineBuilder::new();
+            bot.push(
+                "━".repeat(width as usize),
+                Style::default().fg(t.ok_ink).bg(bg),
+            );
+            out.push(bot.finish());
         }
     }
 
-    // 1. Step Header with 3-row physical `Mark done` / `Done` hardware keycap
+    // 1. Step Header with 3-row filled-box `Mark done` / `Done` hardware keycap
     {
         let status_lbl = match step.status {
             StepStatus::Done => " ● Done ",
@@ -260,42 +226,56 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
             StepStatus::Skipped => " ○ Skipped ",
             StepStatus::Pending | StepStatus::Active => " ○ Mark done ",
         };
-        let (status_rim, status_style, status_lip, status_shadow) = match step.status {
-            StepStatus::Done => (t.led_ok, t.ok_keycap(), t.ok_shadow, t.ok_shadow),
-            StepStatus::Blocked => (t.led_warn, t.warn_keycap(), t.warn_ink, t.warn_ink),
+        let status_solid =
+            matches!(step.status, StepStatus::Done | StepStatus::Blocked) && !t.no_color;
+        let (status_bg, status_border, status_style, status_lip) = match step.status {
+            StepStatus::Done => (t.led_ok, t.led_ok, t.ok_keycap(), t.ok_shadow),
+            StepStatus::Blocked => (t.led_warn, t.led_warn, t.warn_keycap(), t.warn_ink),
             StepStatus::Skipped => (
+                t.pad,
                 t.pad_border,
                 Style::default().fg(t.muted).bg(t.pad),
                 t.pad_shadow,
-                t.pad_shadow,
             ),
             StepStatus::Pending | StepStatus::Active => (
+                t.pad,
                 t.pad_border,
                 Style::default()
                     .fg(t.ink)
                     .bg(t.pad)
                     .add_modifier(Modifier::BOLD),
                 t.pad_shadow,
-                t.pad_shadow,
             ),
         };
-        let status_body_w = UnicodeWidthStr::width(status_lbl) as u16 + 1; // ▏ + label
-        let status_total_w = status_body_w + 1; // + ▌
+        let status_total_w = UnicodeWidthStr::width(status_lbl) as u16 + 2;
         let status_x = width.saturating_sub(status_total_w);
         let show_steppers = app.zen_mode || is_narrow;
         let stepper_w: u16 = if show_steppers { 6 } else { 0 };
-        let badge = format!(" {:02} ", app.selected_step + 1);
+        let badge = if !is_narrow && width >= 44 {
+            format!(" CH {:02} ", app.selected_step + 1)
+        } else {
+            format!(" {:02} ", app.selected_step + 1)
+        };
         let badge_w = UnicodeWidthStr::width(badge.as_str()) as u16;
 
-        // Row 0: breathing space + top rim `▁` over the right-aligned status keycap
+        // Row 0: breathing space + top cap of right-aligned status keycap
         {
             let mut top = LineBuilder::new();
             top.push_pad_to(status_x, ' ', ch);
-            top.push_hit(
-                "▁".repeat(status_body_w as usize),
-                Style::default().fg(status_rim).bg(t.chassis),
-                HitAction::ToggleDone,
-            );
+            if status_solid {
+                top.push_hit(
+                    " ".repeat(status_total_w as usize),
+                    Style::default().bg(status_bg),
+                    HitAction::ToggleDone,
+                );
+            } else {
+                let inner = status_total_w.saturating_sub(2) as usize;
+                top.push_hit(
+                    format!("┌{}┐", "─".repeat(inner)),
+                    Style::default().fg(status_border).bg(status_bg),
+                    HitAction::ToggleDone,
+                );
+            }
             top.push_pad_to(width, ' ', ch);
             out.push(top.finish());
         }
@@ -333,25 +313,24 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
             );
             if idx == 0 {
                 lb.push_pad_to(status_x, ' ', ch);
-                let left_bg = status_style.bg.unwrap_or(t.pad);
-                lb.push_hit(
-                    "▏",
-                    Style::default().fg(status_rim).bg(left_bg),
-                    HitAction::ToggleDone,
-                );
-                lb.push_hit(status_lbl, status_style, HitAction::ToggleDone);
-                lb.push_hit(
-                    "▌",
-                    Style::default().fg(status_shadow).bg(t.chassis),
-                    HitAction::ToggleDone,
-                );
+                if status_solid {
+                    let s = Style::default().bg(status_bg);
+                    lb.push_hit(" ", s, HitAction::ToggleDone);
+                    lb.push_hit(status_lbl, status_style, HitAction::ToggleDone);
+                    lb.push_hit(" ", s, HitAction::ToggleDone);
+                } else {
+                    let wall_s = Style::default().fg(status_border).bg(status_bg);
+                    lb.push_hit("│", wall_s, HitAction::ToggleDone);
+                    lb.push_hit(status_lbl, status_style, HitAction::ToggleDone);
+                    lb.push_hit("│", wall_s, HitAction::ToggleDone);
+                }
             } else {
                 lb.push_pad_to(width, ' ', ch);
             }
             out.push(lb.finish());
         }
 
-        // Hairline divider on left + 3D extruded keycap lip `▀▀▀▘` under status button on right
+        // Hairline divider on left + thick bottom lip of status keycap on right
         let mut div = LineBuilder::new();
         if wrapped_title.len() == 1 && status_x > 1 {
             div.push(
@@ -359,16 +338,20 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
                 Style::default().fg(t.bezel).bg(t.chassis),
             );
             div.push(" ", ch);
-            div.push_hit(
-                "▀".repeat(status_body_w as usize),
-                Style::default().fg(status_lip).bg(t.chassis),
-                HitAction::ToggleDone,
-            );
-            div.push_hit(
-                "▘",
-                Style::default().fg(status_shadow).bg(t.chassis),
-                HitAction::ToggleDone,
-            );
+            if status_solid {
+                div.push_hit(
+                    "━".repeat(status_total_w as usize),
+                    Style::default().fg(status_lip).bg(status_bg),
+                    HitAction::ToggleDone,
+                );
+            } else {
+                let inner = status_total_w.saturating_sub(2) as usize;
+                div.push_hit(
+                    format!("┕{}┙", "━".repeat(inner)),
+                    Style::default().fg(status_lip).bg(status_bg),
+                    HitAction::ToggleDone,
+                );
+            }
         } else {
             div.push(
                 "─".repeat(width as usize),
@@ -439,6 +422,11 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
             push_agent_note_strip(&mut out, t, note, width);
         }
     }
+
+    let mut need_card_gap = step.action.is_some()
+        || !step.path.is_empty()
+        || step.caution.is_some()
+        || (app.hw_mode == HwMode::Deck && step.agent_note.is_some());
 
     // Track action index matching App::current_action_items() exact order:
     // 1. URLs, 2. Fields, 3. Items (CopyBlocks), 4. Verify, 5. Inputs
@@ -543,6 +531,11 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
 
         let mut i = 0;
         while i < specs.len() {
+            if need_card_gap {
+                out.push(blank_chassis(width, t));
+            }
+            need_card_gap = true;
+
             if !specs[i].is_full() && i + 1 < specs.len() && !specs[i + 1].is_full() {
                 let left_card = render_spec(&specs[i], left_col_w, app);
                 let right_card = render_spec(&specs[i + 1], right_col_w, app);
@@ -582,6 +575,11 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
     let runtime = app.step_outputs.get(&step.id).cloned();
     if !step.items.is_empty() {
         for (bi, item) in step.items.iter().enumerate() {
+            if need_card_gap {
+                out.push(blank_chassis(width, t));
+            }
+            need_card_gap = true;
+
             let ai = action_idx;
             action_idx += 1;
             let start_row = out.len() as u16;
@@ -604,6 +602,11 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
 
     // 8. Full-Width Physical Verify Unit Card (`step.verify`)
     if let Some(ref verify_cmd) = step.verify {
+        if need_card_gap {
+            out.push(blank_chassis(width, t));
+        }
+        need_card_gap = true;
+
         let ai = action_idx;
         action_idx += 1;
         let start_row = out.len() as u16;
@@ -626,6 +629,11 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
     if !step.inputs.is_empty() {
         let mut i = 0;
         while i < step.inputs.len() {
+            if need_card_gap {
+                out.push(blank_chassis(width, t));
+            }
+            need_card_gap = true;
+
             let left_ai = action_idx;
             action_idx += 1;
             if can_two_col && i + 1 < step.inputs.len() {
@@ -670,60 +678,74 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
             }
         }
 
-        // Full 3-row brutalist 3D Send values keycap
+        // Clean gap + 3-row physical Send values keycap
+        out.push(blank_chassis(width, t));
         let all_filled = step.inputs.iter().all(|inp| inp.has_value());
         let btn = " S  Send values to Claude ";
-        let body_w = UnicodeWidthStr::width(btn) as u16 + 1; // ▏ + btn
-        let (btn_rim, btn_style, btn_lip, btn_sh) = if all_filled {
-            (t.accent, t.accent_keycap(), t.accent_deep, t.accent_deep)
+        let btn_total_w = UnicodeWidthStr::width(btn) as u16 + 2;
+        let btn_solid = all_filled && !t.no_color;
+        let (btn_bg, btn_border, btn_style, btn_lip) = if all_filled {
+            (t.accent, t.accent, t.accent_keycap(), t.accent_deep)
         } else {
             (
+                t.pad,
                 t.pad_border,
                 Style::default()
                     .fg(t.ink2)
                     .bg(t.pad)
                     .add_modifier(Modifier::BOLD),
                 t.pad_shadow,
-                t.pad_shadow,
             )
         };
 
         let mut top = LineBuilder::new();
-        top.push_hit(
-            "▁".repeat(body_w as usize),
-            Style::default().fg(btn_rim).bg(t.chassis),
-            HitAction::RequestHandoff,
-        );
+        if btn_solid {
+            top.push_hit(
+                " ".repeat(btn_total_w as usize),
+                Style::default().bg(btn_bg),
+                HitAction::RequestHandoff,
+            );
+        } else {
+            let inner = btn_total_w.saturating_sub(2) as usize;
+            top.push_hit(
+                format!("┌{}┐", "─".repeat(inner)),
+                Style::default().fg(btn_border).bg(btn_bg),
+                HitAction::RequestHandoff,
+            );
+        }
         top.push_pad_to(width, ' ', ch);
         out.push(top.finish());
 
         let mut mid = LineBuilder::new();
-        let left_bg = btn_style.bg.unwrap_or(t.pad);
-        mid.push_hit(
-            "▏",
-            Style::default().fg(btn_rim).bg(left_bg),
-            HitAction::RequestHandoff,
-        );
-        mid.push_hit(btn, btn_style, HitAction::RequestHandoff);
-        mid.push_hit(
-            "▌",
-            Style::default().fg(btn_sh).bg(t.chassis),
-            HitAction::RequestHandoff,
-        );
+        if btn_solid {
+            let s = Style::default().bg(btn_bg);
+            mid.push_hit(" ", s, HitAction::RequestHandoff);
+            mid.push_hit(btn, btn_style, HitAction::RequestHandoff);
+            mid.push_hit(" ", s, HitAction::RequestHandoff);
+        } else {
+            let wall_s = Style::default().fg(btn_border).bg(btn_bg);
+            mid.push_hit("│", wall_s, HitAction::RequestHandoff);
+            mid.push_hit(btn, btn_style, HitAction::RequestHandoff);
+            mid.push_hit("│", wall_s, HitAction::RequestHandoff);
+        }
         mid.push_pad_to(width, ' ', ch);
         out.push(mid.finish());
 
         let mut lip = LineBuilder::new();
-        lip.push_hit(
-            "▀".repeat(body_w as usize),
-            Style::default().fg(btn_lip).bg(t.chassis),
-            HitAction::RequestHandoff,
-        );
-        lip.push_hit(
-            "▘",
-            Style::default().fg(btn_sh).bg(t.chassis),
-            HitAction::RequestHandoff,
-        );
+        if btn_solid {
+            lip.push_hit(
+                "━".repeat(btn_total_w as usize),
+                Style::default().fg(btn_lip).bg(btn_bg),
+                HitAction::RequestHandoff,
+            );
+        } else {
+            let inner = btn_total_w.saturating_sub(2) as usize;
+            lip.push_hit(
+                format!("┕{}┙", "━".repeat(inner)),
+                Style::default().fg(btn_lip).bg(btn_bg),
+                HitAction::RequestHandoff,
+            );
+        }
         lip.push_pad_to(width, ' ', ch);
         out.push(lip.finish());
     }
@@ -733,6 +755,9 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
         let matched_verify = step.verify.as_deref() == Some(last_out.command.as_str());
         let matched_item = step.items.iter().any(|it| it.content == last_out.command);
         if !matched_verify && !matched_item {
+            if need_card_gap {
+                out.push(blank_chassis(width, t));
+            }
             out.extend(build_fallback_output_card(app, last_out, width));
         }
     }
@@ -848,27 +873,25 @@ fn card_filler_line(
     card_w: u16,
     card_lines: &[VirtualLine],
     border_fg: Color,
-    shadow_fg: Color,
     card_bg: Color,
-    t: Theme,
 ) -> VirtualLine {
     let hit_opt = card_lines
         .iter()
         .find_map(|vl| vl.hits.first().map(|h| h.action.clone()));
     let mut lb = LineBuilder::new();
     let style = Style::default().bg(card_bg);
-    push_left_rim(&mut lb, border_fg, card_bg, hit_opt.clone());
+    push_wall(&mut lb, border_fg, card_bg, hit_opt.clone());
     if let Some(action) = hit_opt.clone() {
         lb.push_hit_pad_to(card_w.saturating_sub(1), ' ', style, action);
     } else {
         lb.push_pad_to(card_w.saturating_sub(1), ' ', style);
     }
-    push_right_shadow(&mut lb, shadow_fg, t.chassis, hit_opt);
+    push_wall(&mut lb, border_fg, card_bg, hit_opt);
     lb.finish()
 }
 
-/// Aligns two side-by-side physical keycap cards so their bottom `▀▀▀▘` extrusions sit on the
-/// exact same row, preserving continuous flush `▏` rims, `▌` right shadows, and hit actions.
+/// Aligns two side-by-side filled-box physical keycap cards so their bottom `┕━━━┙` lips sit
+/// on the exact same row, preserving continuous `│` walls and hit actions.
 fn emit_paired_cards(
     out: &mut Vec<VirtualLine>,
     mut left: FramedCard,
@@ -882,25 +905,11 @@ fn emit_paired_cards(
     let max_body = left.lines.len().max(right.lines.len());
 
     while left.lines.len() < max_body {
-        let filler = card_filler_line(
-            left_w,
-            &left.lines,
-            left.border_fg,
-            left.shadow_fg,
-            left.card_bg,
-            t,
-        );
+        let filler = card_filler_line(left_w, &left.lines, left.border_fg, left.card_bg);
         left.lines.push(filler);
     }
     while right.lines.len() < max_body {
-        let filler = card_filler_line(
-            right_w,
-            &right.lines,
-            right.border_fg,
-            right.shadow_fg,
-            right.card_bg,
-            t,
-        );
+        let filler = card_filler_line(right_w, &right.lines, right.border_fg, right.card_bg);
         right.lines.push(filler);
     }
 
@@ -911,40 +920,6 @@ fn emit_paired_cards(
     if let (Some(ll), Some(rl)) = (left_lip, right_lip) {
         out.push(merge_virtual_lines(ll, left_w, 2, t.chassis, rl));
     }
-}
-
-fn build_button_lip_row(
-    w: u16,
-    border_fg: Color,
-    shadow_fg: Color,
-    card_bg: Color,
-    surround_bg: Color,
-    buttons: &[InlineButtonSpec],
-) -> VirtualLine {
-    let mut lb = LineBuilder::new();
-    let pad_s = Style::default().bg(card_bg);
-    push_left_rim(&mut lb, border_fg, card_bg, None);
-    for btn in buttons {
-        if btn.start_col > lb.col() {
-            lb.push_pad_to(btn.start_col, ' ', pad_s);
-        }
-        let body_w = btn.total_w.saturating_sub(1).max(1) as usize;
-        lb.push_hit(
-            "▀".repeat(body_w),
-            Style::default().fg(btn.lip_fg).bg(card_bg),
-            btn.action.clone(),
-        );
-        if btn.total_w >= 2 {
-            lb.push_hit(
-                "▘",
-                Style::default().fg(btn.shadow_fg).bg(card_bg),
-                btn.action.clone(),
-            );
-        }
-    }
-    lb.push_pad_to(w.saturating_sub(1), ' ', pad_s);
-    push_right_shadow(&mut lb, shadow_fg, surround_bg, None);
-    lb.finish()
 }
 
 fn build_url_pad(
@@ -974,18 +949,7 @@ fn build_url_pad(
     let lip_fg = if focused {
         t.accent
     } else if opened || flashed {
-        if t.is_light {
-            t.ok_ink
-        } else {
-            t.led_ok
-        }
-    } else {
-        t.pad_shadow
-    };
-    let shadow_fg = if focused {
-        t.accent_deep
-    } else if opened || flashed {
-        t.ok_shadow
+        t.led_ok
     } else {
         t.pad_shadow
     };
@@ -1001,25 +965,25 @@ fn build_url_pad(
 
     let mut rows = Vec::with_capacity(5);
 
-    // Row 0: flush top rim `▁▁▁ `
-    rows.push(keycap_top_line(
+    // Row 0: filled seamless top border `┌───┐` on `card_bg`
+    rows.push(frame_top_line(
         w,
         border_fg,
-        t.chassis,
+        card_bg,
         Some(open_hit.clone()),
     ));
 
-    // Row 1: ▏ [1] badge + right tactile Copy chip + Open action ▌
+    // Row 1: │ [1] badge + sleek inline Copy chip + Open action │
     {
         let copy_lbl = if flashed { " ● Copied " } else { " Copy " };
         let open_lbl = if opened { " ● Opened " } else { " ↗ Open " };
-        let copy_w = UnicodeWidthStr::width(copy_lbl) as u16 + 2; // ▏ + lbl + ▌
+        let copy_w = UnicodeWidthStr::width(copy_lbl) as u16;
         let open_w = UnicodeWidthStr::width(open_lbl) as u16;
-        let show_copy = w >= copy_w + open_w + 13;
+        let show_copy = w >= copy_w + open_w + 11;
         let right_w = open_w + 1 + if show_copy { copy_w + 1 } else { 0 };
 
         let mut lb = LineBuilder::new();
-        push_left_rim(&mut lb, border_fg, card_bg, Some(open_hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(open_hit.clone()));
         lb.push_hit(" ", pad_s, open_hit.clone());
         let badge_style = if focused {
             t.accent_keycap()
@@ -1038,13 +1002,7 @@ fn build_url_pad(
             } else {
                 Style::default().fg(t.ink2).bg(copy_bg)
             };
-            lb.push_hit(
-                "▏",
-                Style::default().fg(t.pad_border).bg(copy_bg),
-                copy_hit.clone(),
-            );
-            lb.push_hit(copy_lbl, copy_style, copy_hit.clone());
-            lb.push_hit("▌", Style::default().fg(t.pad_shadow).bg(card_bg), copy_hit);
+            lb.push_hit(copy_lbl, copy_style, copy_hit);
             lb.push_hit(" ", pad_s, open_hit.clone());
         }
         let open_fg = if opened { t.ok_ink } else { t.accent };
@@ -1057,14 +1015,14 @@ fn build_url_pad(
             open_hit.clone(),
         );
         lb.push_hit(" ", pad_s, open_hit.clone());
-        push_right_shadow(&mut lb, shadow_fg, t.chassis, Some(open_hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(open_hit.clone()));
         rows.push(lb.finish());
     }
 
-    // Row 2: ▏ label ▌
+    // Row 2: │ label │
     {
         let mut lb = LineBuilder::new();
-        push_left_rim(&mut lb, border_fg, card_bg, Some(open_hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(open_hit.clone()));
         lb.push_hit(" ", pad_s, open_hit.clone());
         lb.push_hit(
             truncate_display(&label, w.saturating_sub(4) as usize),
@@ -1075,16 +1033,16 @@ fn build_url_pad(
             open_hit.clone(),
         );
         lb.push_hit_pad_to(w.saturating_sub(1), ' ', pad_s, open_hit.clone());
-        push_right_shadow(&mut lb, shadow_fg, t.chassis, Some(open_hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(open_hit.clone()));
         rows.push(lb.finish());
     }
 
-    // Row 3: ▏ recessed OLED URL slot ▌
+    // Row 3: │ recessed OLED URL slot │
     {
         let slot_w = w.saturating_sub(6) as usize;
         let display_url = pad_or_truncate(&truncate_mid(&item.url, slot_w), slot_w);
         let mut lb = LineBuilder::new();
-        push_left_rim(&mut lb, border_fg, card_bg, Some(open_hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(open_hit.clone()));
         lb.push_hit(" ", pad_s, open_hit.clone());
         lb.push_hit(" ", Style::default().bg(t.oled_bg), open_hit.clone());
         lb.push_hit(
@@ -1094,22 +1052,15 @@ fn build_url_pad(
         );
         lb.push_hit(" ", Style::default().bg(t.oled_bg), open_hit.clone());
         lb.push_hit_pad_to(w.saturating_sub(1), ' ', pad_s, open_hit.clone());
-        push_right_shadow(&mut lb, shadow_fg, t.chassis, Some(open_hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(open_hit.clone()));
         rows.push(lb.finish());
     }
 
-    // Row 4: solid 3D extruded keycap skirt + brutalist corner `▀▀▀▘`
-    rows.push(keycap_lip_line(
-        w,
-        lip_fg,
-        shadow_fg,
-        t.chassis,
-        Some(open_hit),
-    ));
+    // Row 4: thick bottom keycap lip `┕━━━┙` on `card_bg`
+    rows.push(frame_lip_line(w, lip_fg, card_bg, Some(open_hit)));
     FramedCard {
         lines: rows,
         border_fg,
-        shadow_fg,
         card_bg,
     }
 }
@@ -1138,18 +1089,7 @@ fn build_field_pad(
     let lip_fg = if focused || flashed {
         t.accent
     } else if copied {
-        if t.is_light {
-            t.ok_ink
-        } else {
-            t.led_ok
-        }
-    } else {
-        t.pad_shadow
-    };
-    let shadow_fg = if focused || flashed {
-        t.accent_deep
-    } else if copied {
-        t.ok_shadow
+        t.led_ok
     } else {
         t.pad_shadow
     };
@@ -1161,13 +1101,13 @@ fn build_field_pad(
 
     let mut rows = Vec::with_capacity(5);
 
-    // Row 0: flush top rim `▁▁▁ `
-    rows.push(keycap_top_line(w, border_fg, t.chassis, Some(hit.clone())));
+    // Row 0: filled seamless top border `┌───┐` on `card_bg`
+    rows.push(frame_top_line(w, border_fg, card_bg, Some(hit.clone())));
 
-    // Row 1: ▏ [2] badge + copy status ▌
+    // Row 1: │ [2] badge + copy status │
     {
         let mut lb = LineBuilder::new();
-        push_left_rim(&mut lb, border_fg, card_bg, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(hit.clone()));
         lb.push_hit(" ", pad_s, hit.clone());
         let badge_style = if focused || flashed {
             t.accent_keycap()
@@ -1193,14 +1133,14 @@ fn build_field_pad(
                 .add_modifier(Modifier::BOLD),
             hit.clone(),
         );
-        push_right_shadow(&mut lb, shadow_fg, t.chassis, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(hit.clone()));
         rows.push(lb.finish());
     }
 
-    // Row 2: ▏ field label ▌
+    // Row 2: │ field label │
     {
         let mut lb = LineBuilder::new();
-        push_left_rim(&mut lb, border_fg, card_bg, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(hit.clone()));
         lb.push_hit(" ", pad_s, hit.clone());
         lb.push_hit(
             truncate_display(&item.label, w.saturating_sub(4) as usize),
@@ -1211,41 +1151,35 @@ fn build_field_pad(
             hit.clone(),
         );
         lb.push_hit_pad_to(w.saturating_sub(1), ' ', pad_s, hit.clone());
-        push_right_shadow(&mut lb, shadow_fg, t.chassis, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(hit.clone()));
         rows.push(lb.finish());
     }
 
-    // Row 3: ▏ recessed OLED value slot — glowing led_ok once copied ▌
+    // Row 3: │ recessed OLED value slot — phosphor green text matching prototype │
     {
         let slot_w = w.saturating_sub(6) as usize;
         let single_line = item.value.replace('\n', " ");
         let shown = pad_or_truncate(&truncate_mid(&single_line, slot_w), slot_w);
-        let val_fg = if copied || flashed {
-            t.led_ok
-        } else {
-            t.oled_ink
-        };
         let mut lb = LineBuilder::new();
-        push_left_rim(&mut lb, border_fg, card_bg, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(hit.clone()));
         lb.push_hit(" ", pad_s, hit.clone());
         lb.push_hit(" ", Style::default().bg(t.oled_bg), hit.clone());
         lb.push_hit(
             shown,
-            Style::default().fg(val_fg).bg(t.oled_bg),
+            Style::default().fg(t.led_ok).bg(t.oled_bg),
             hit.clone(),
         );
         lb.push_hit(" ", Style::default().bg(t.oled_bg), hit.clone());
         lb.push_hit_pad_to(w.saturating_sub(1), ' ', pad_s, hit.clone());
-        push_right_shadow(&mut lb, shadow_fg, t.chassis, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(hit.clone()));
         rows.push(lb.finish());
     }
 
-    // Row 4: solid 3D extruded keycap skirt + brutalist corner `▀▀▀▘`
-    rows.push(keycap_lip_line(w, lip_fg, shadow_fg, t.chassis, Some(hit)));
+    // Row 4: thick bottom keycap lip `┕━━━┙` on `card_bg`
+    rows.push(frame_lip_line(w, lip_fg, card_bg, Some(hit)));
     FramedCard {
         lines: rows,
         border_fg,
-        shadow_fg,
         card_bg,
     }
 }
@@ -1283,18 +1217,7 @@ fn build_input_pad(
     let lip_fg = if editing || focused {
         t.accent
     } else if filled {
-        if t.is_light {
-            t.ok_ink
-        } else {
-            t.led_ok
-        }
-    } else {
-        t.pad_shadow
-    };
-    let shadow_fg = if editing || focused {
-        t.accent_deep
-    } else if filled {
-        t.ok_shadow
+        t.led_ok
     } else {
         t.pad_shadow
     };
@@ -1303,13 +1226,13 @@ fn build_input_pad(
 
     let mut rows = Vec::with_capacity(if editing { 6 } else { 5 });
 
-    // Row 0: flush top rim `▁▁▁ `
-    rows.push(keycap_top_line(w, border_fg, t.chassis, Some(hit.clone())));
+    // Row 0: filled seamless top border `┌───┐` on `card_bg`
+    rows.push(frame_top_line(w, border_fg, card_bg, Some(hit.clone())));
 
-    // Row 1: ▏ [1] badge + status ▌
+    // Row 1: │ [1] badge + status │
     {
         let mut lb = LineBuilder::new();
-        push_left_rim(&mut lb, border_fg, card_bg, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(hit.clone()));
         lb.push_hit(" ", pad_s, hit.clone());
         let badge_style = if editing || focused {
             t.accent_keycap()
@@ -1335,14 +1258,14 @@ fn build_input_pad(
                 .add_modifier(Modifier::BOLD),
             hit.clone(),
         );
-        push_right_shadow(&mut lb, shadow_fg, t.chassis, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(hit.clone()));
         rows.push(lb.finish());
     }
 
-    // Row 2: ▏ label + subtle (secret) tag ▌
+    // Row 2: │ label + subtle (secret) tag │
     {
         let mut lb = LineBuilder::new();
-        push_left_rim(&mut lb, border_fg, card_bg, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(hit.clone()));
         lb.push_hit(" ", pad_s, hit.clone());
         let secret_tag = if input.secret { " (secret)" } else { "" };
         let tag_w = UnicodeWidthStr::width(secret_tag) as u16;
@@ -1363,15 +1286,15 @@ fn build_input_pad(
             );
         }
         lb.push_hit_pad_to(w.saturating_sub(1), ' ', pad_s, hit.clone());
-        push_right_shadow(&mut lb, shadow_fg, t.chassis, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(hit.clone()));
         rows.push(lb.finish());
     }
 
-    // Row 3: ▏ recessed OLED input well ▌
+    // Row 3: │ recessed OLED input well │
     {
         let slot_w = w.saturating_sub(6) as usize;
         let mut lb = LineBuilder::new();
-        push_left_rim(&mut lb, border_fg, card_bg, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(hit.clone()));
         lb.push_hit(" ", pad_s, hit.clone());
         lb.push_hit(" ", Style::default().bg(t.oled_bg), hit.clone());
 
@@ -1407,14 +1330,14 @@ fn build_input_pad(
                 );
             }
         } else if let Some(val) = input.value.as_deref().filter(|v| !v.is_empty()) {
-            let shown = if input.secret {
-                "•".repeat(val.chars().count().clamp(8, 20))
+            let (shown, val_fg) = if input.secret {
+                ("•".repeat(val.chars().count().clamp(8, 20)), t.oled_ink)
             } else {
-                val.to_string()
+                (val.to_string(), t.led_ok)
             };
             lb.push_hit(
                 pad_or_truncate(&shown, slot_w),
-                Style::default().fg(t.oled_ink).bg(t.oled_bg),
+                Style::default().fg(val_fg).bg(t.oled_bg),
                 hit.clone(),
             );
         } else {
@@ -1431,7 +1354,7 @@ fn build_input_pad(
 
         lb.push_hit(" ", Style::default().bg(t.oled_bg), hit.clone());
         lb.push_hit_pad_to(w.saturating_sub(1), ' ', pad_s, hit.clone());
-        push_right_shadow(&mut lb, shadow_fg, t.chassis, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(hit.clone()));
         rows.push(lb.finish());
     }
 
@@ -1447,7 +1370,7 @@ fn build_input_pad(
             "Tab next  Enter save  Esc done"
         };
         let mut lb = LineBuilder::new();
-        push_left_rim(&mut lb, border_fg, card_bg, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(hit.clone()));
         lb.push_hit(" ", pad_s, hit.clone());
         lb.push_hit(
             truncate_display(hint, w.saturating_sub(4) as usize),
@@ -1455,16 +1378,15 @@ fn build_input_pad(
             hit.clone(),
         );
         lb.push_hit_pad_to(w.saturating_sub(1), ' ', pad_s, hit.clone());
-        push_right_shadow(&mut lb, shadow_fg, t.chassis, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, card_bg, Some(hit.clone()));
         rows.push(lb.finish());
     }
 
-    // Bottom 3D extruded keycap skirt + brutalist corner `▀▀▀▘`
-    rows.push(keycap_lip_line(w, lip_fg, shadow_fg, t.chassis, Some(hit)));
+    // Bottom thick lip `┕━━━┙` on `card_bg`
+    rows.push(frame_lip_line(w, lip_fg, card_bg, Some(hit)));
     FramedCard {
         lines: rows,
         border_fg,
-        shadow_fg,
         card_bg,
     }
 }
@@ -1514,32 +1436,18 @@ fn build_transport_card(
     } else if failed {
         t.led_err
     } else if passed {
-        if t.is_light {
-            t.ok_ink
-        } else {
-            t.led_ok
-        }
-    } else {
-        t.pad_shadow
-    };
-    let shadow_fg = if focused {
-        t.accent_deep
-    } else if failed {
-        t.err_shadow
-    } else if passed {
-        t.ok_shadow
+        t.led_ok
     } else {
         t.pad_shadow
     };
     let pad_s = Style::default().bg(card_bg);
 
     let mut rows = Vec::new();
-    let mut header_btns: Vec<InlineButtonSpec> = Vec::new();
 
-    // Row 0: flush top rim `▁▁▁ `
-    rows.push(keycap_top_line(w, border_fg, t.chassis, None));
+    // Row 0: filled seamless top border `┌───┐` on `card_bg`
+    rows.push(frame_top_line(w, border_fg, card_bg, None));
 
-    // Row 1: ▏ [1] label  command          ▏▶ Run ▌  ▏Copy ▌ ▌
+    // Row 1: │ [1] label  command                 ▶ Run   Copy │
     {
         let run_btn = if let Some(run) = active_run {
             format!(" ◌ {:.1}s ", run.started_at.elapsed().as_secs_f32())
@@ -1551,16 +1459,16 @@ fn build_transport_card(
         } else {
             " Copy "
         };
-        let copy_total_w = UnicodeWidthStr::width(copy_btn) as u16 + 2; // ▏ + lbl + ▌
-        let run_total_w = UnicodeWidthStr::width(run_btn.as_str()) as u16 + 2;
+        let copy_w = UnicodeWidthStr::width(copy_btn) as u16;
+        let run_w = UnicodeWidthStr::width(run_btn.as_str()) as u16;
         let btns_w = if is_cmd {
-            run_total_w + 1 + copy_total_w + 1
+            run_w + 1 + copy_w + 1
         } else {
-            copy_total_w + 1
+            copy_w + 1
         };
 
         let mut lb = LineBuilder::new();
-        push_left_rim(&mut lb, border_fg, card_bg, None);
+        push_wall(&mut lb, border_fg, card_bg, None);
         lb.push(" ", pad_s);
         let badge_style = if focused {
             t.accent_keycap()
@@ -1586,17 +1494,10 @@ fn build_transport_card(
 
         lb.push_pad_to(w.saturating_sub(1 + btns_w), ' ', pad_s);
         if is_cmd {
-            let start_col = lb.col();
             let run_style = if is_running {
                 t.accent_keycap()
             } else {
                 t.inv_badge()
-            };
-            let run_bg = run_style.bg.unwrap_or(t.ink);
-            let run_lip = if is_running {
-                t.accent_deep
-            } else {
-                t.pad_shadow
             };
             let run_action = if is_running {
                 HitAction::CancelRun
@@ -1607,30 +1508,10 @@ fn build_transport_card(
                     command: item.content.clone(),
                 }
             };
-            lb.push_hit(
-                "▏",
-                Style::default()
-                    .fg(if is_running { t.accent } else { t.ink })
-                    .bg(run_bg),
-                run_action.clone(),
-            );
-            lb.push_hit(run_btn, run_style, run_action.clone());
-            lb.push_hit(
-                "▌",
-                Style::default().fg(run_lip).bg(card_bg),
-                run_action.clone(),
-            );
-            header_btns.push(InlineButtonSpec {
-                start_col,
-                total_w: run_total_w,
-                lip_fg: run_lip,
-                shadow_fg: run_lip,
-                action: run_action,
-            });
+            lb.push_hit(run_btn, run_style, run_action);
             lb.push(" ", pad_s);
         }
 
-        let copy_start = lb.col();
         let copy_bg = t.chassis_dark;
         let copy_style = if copied_flash {
             Style::default()
@@ -1647,44 +1528,11 @@ fn build_transport_card(
             label: label.clone(),
             text: item.content.clone(),
         };
-        let copy_lip = if copied_flash {
-            t.ok_shadow
-        } else {
-            t.pad_shadow
-        };
-        lb.push_hit(
-            "▏",
-            Style::default().fg(t.pad_border).bg(copy_bg),
-            copy_action.clone(),
-        );
-        lb.push_hit(copy_btn, copy_style, copy_action.clone());
-        lb.push_hit(
-            "▌",
-            Style::default().fg(copy_lip).bg(card_bg),
-            copy_action.clone(),
-        );
-        header_btns.push(InlineButtonSpec {
-            start_col: copy_start,
-            total_w: copy_total_w,
-            lip_fg: copy_lip,
-            shadow_fg: copy_lip,
-            action: copy_action,
-        });
-
+        lb.push_hit(copy_btn, copy_style, copy_action);
         lb.push(" ", pad_s);
-        push_right_shadow(&mut lb, shadow_fg, t.chassis, None);
+        push_wall(&mut lb, border_fg, card_bg, None);
         rows.push(lb.finish());
     }
-
-    // Row 2: extruded 3D keycap lips directly beneath Run / Copy transport buttons + breathing room
-    rows.push(build_button_lip_row(
-        w,
-        border_fg,
-        shadow_fg,
-        card_bg,
-        t.chassis,
-        &header_btns,
-    ));
 
     // Recessed OLED code/command well — SAFE CLICK: always CopyText, never executes!
     let well_inner_w = w.saturating_sub(6).max(8) as usize;
@@ -1702,7 +1550,7 @@ fn build_transport_card(
     };
     for (idx, line_txt) in wrapped.into_iter().take(max_code_lines).enumerate() {
         let mut lb = LineBuilder::new();
-        push_left_rim(&mut lb, border_fg, card_bg, None);
+        push_wall(&mut lb, border_fg, card_bg, None);
         lb.push(" ", pad_s);
         lb.push_hit(" ", Style::default().bg(t.oled_bg), well_hit.clone());
         if is_cmd {
@@ -1727,12 +1575,12 @@ fn build_transport_card(
             well_hit.clone(),
         );
         lb.push(" ", pad_s);
-        push_right_shadow(&mut lb, shadow_fg, t.chassis, None);
+        push_wall(&mut lb, border_fg, card_bg, None);
         rows.push(lb.finish());
     }
     if extra_lines > 0 {
         let mut lb = LineBuilder::new();
-        push_left_rim(&mut lb, border_fg, card_bg, None);
+        push_wall(&mut lb, border_fg, card_bg, None);
         lb.push(" ", pad_s);
         lb.push_hit(
             format!(
@@ -1749,7 +1597,7 @@ fn build_transport_card(
             well_hit,
         );
         lb.push(" ", pad_s);
-        push_right_shadow(&mut lb, shadow_fg, t.chassis, None);
+        push_wall(&mut lb, border_fg, card_bg, None);
         rows.push(lb.finish());
     }
 
@@ -1760,15 +1608,14 @@ fn build_transport_card(
             res,
             w,
             border_fg,
-            shadow_fg,
             card_bg,
             t.oled_panel,
             8,
         ));
     }
 
-    // Bottom 3D extruded keycap skirt + brutalist corner `▀▀▀▘`
-    rows.push(keycap_lip_line(w, lip_fg, shadow_fg, t.chassis, None));
+    // Bottom thick lip `┕━━━┙` on `card_bg`
+    rows.push(frame_lip_line(w, lip_fg, card_bg, None));
     rows
 }
 
@@ -1809,34 +1656,20 @@ fn build_verify_card(
     let lip_fg = if failed {
         t.led_err
     } else if passed {
-        if t.is_light {
-            t.ok_ink
-        } else {
-            t.led_ok
-        }
+        t.led_ok
     } else if focused {
         t.accent
-    } else {
-        t.pad_shadow
-    };
-    let shadow_fg = if failed {
-        t.err_shadow
-    } else if passed {
-        t.ok_shadow
-    } else if focused {
-        t.accent_deep
     } else {
         t.pad_shadow
     };
     let pad_s = Style::default().bg(card_bg);
 
     let mut rows = Vec::new();
-    let mut header_btns: Vec<InlineButtonSpec> = Vec::new();
 
-    // Row 0: flush top rim `▁▁▁ `
-    rows.push(keycap_top_line(w, border_fg, t.chassis, None));
+    // Row 0: filled seamless top border `┌───┐` on `card_bg`
+    rows.push(frame_top_line(w, border_fg, card_bg, None));
 
-    // Row 1: ▏ [2] Verify  ● FAULT   ▏ f  Ask Claude to fix ▌ ▏ v  Verify ▌ ▌
+    // Row 1: │ [3] Verify  ● FAULT      f  Ask Claude to fix   v  Verify │
     {
         let fix_btn = " f  Ask Claude to fix ";
         let ver_btn = if let Some(run) = active_run {
@@ -1844,13 +1677,16 @@ fn build_verify_card(
         } else {
             " v  Verify ".to_string()
         };
-        let fix_total_w = UnicodeWidthStr::width(fix_btn) as u16 + 2;
-        let ver_total_w = UnicodeWidthStr::width(ver_btn.as_str()) as u16 + 2;
-        let fix_w = if failed { fix_total_w + 1 } else { 0 };
-        let btns_w = fix_w + ver_total_w + 1;
+        let fix_w = if failed {
+            UnicodeWidthStr::width(fix_btn) as u16 + 1
+        } else {
+            0
+        };
+        let ver_w = UnicodeWidthStr::width(ver_btn.as_str()) as u16;
+        let btns_w = fix_w + ver_w + 1;
 
         let mut lb = LineBuilder::new();
-        push_left_rim(&mut lb, border_fg, card_bg, None);
+        push_wall(&mut lb, border_fg, card_bg, None);
         lb.push(" ", pad_s);
         let badge_style = if focused {
             t.accent_keycap()
@@ -1895,85 +1731,29 @@ fn build_verify_card(
 
         lb.push_pad_to(w.saturating_sub(1 + btns_w), ' ', pad_s);
         if failed && lb.col() + btns_w < w {
-            let fix_start = lb.col();
-            lb.push_hit(
-                "▏",
-                Style::default().fg(t.accent).bg(t.accent),
-                HitAction::DiagnoseFault,
-            );
             lb.push_hit(fix_btn, t.accent_keycap(), HitAction::DiagnoseFault);
-            lb.push_hit(
-                "▌",
-                Style::default().fg(t.accent_deep).bg(card_bg),
-                HitAction::DiagnoseFault,
-            );
-            header_btns.push(InlineButtonSpec {
-                start_col: fix_start,
-                total_w: fix_total_w,
-                lip_fg: t.accent_deep,
-                shadow_fg: t.accent_deep,
-                action: HitAction::DiagnoseFault,
-            });
             lb.push(" ", pad_s);
         }
-        let ver_start = lb.col();
         let ver_style = if is_running {
             t.accent_keycap()
         } else {
             t.inv_badge()
-        };
-        let ver_bg = ver_style.bg.unwrap_or(t.ink);
-        let ver_lip = if is_running {
-            t.accent_deep
-        } else {
-            t.pad_shadow
         };
         let ver_hit = if is_running {
             HitAction::CancelRun
         } else {
             HitAction::RunVerify
         };
-        lb.push_hit(
-            "▏",
-            Style::default()
-                .fg(if is_running { t.accent } else { t.ink })
-                .bg(ver_bg),
-            ver_hit.clone(),
-        );
-        lb.push_hit(ver_btn, ver_style, ver_hit.clone());
-        lb.push_hit(
-            "▌",
-            Style::default().fg(ver_lip).bg(card_bg),
-            ver_hit.clone(),
-        );
-        header_btns.push(InlineButtonSpec {
-            start_col: ver_start,
-            total_w: ver_total_w,
-            lip_fg: ver_lip,
-            shadow_fg: ver_lip,
-            action: ver_hit,
-        });
-
+        lb.push_hit(ver_btn, ver_style, ver_hit);
         lb.push(" ", pad_s);
-        push_right_shadow(&mut lb, shadow_fg, t.chassis, None);
+        push_wall(&mut lb, border_fg, card_bg, None);
         rows.push(lb.finish());
     }
 
-    // Row 2: extruded 3D keycap lips directly beneath Fix / Verify transport buttons
-    rows.push(build_button_lip_row(
-        w,
-        border_fg,
-        shadow_fg,
-        card_bg,
-        t.chassis,
-        &header_btns,
-    ));
-
-    // Recessed readout well inside `▏  ...  ▌`
+    // Recessed readout well inside `│  ...  │`
     if let Some(res) = out_res {
-        let well_bg = if failed { t.oled_fault_bg } else { t.oled_bg };
         rows.extend(build_inline_output_well(
-            app, res, w, border_fg, shadow_fg, card_bg, well_bg, 8,
+            app, res, w, border_fg, card_bg, t.oled_bg, 8,
         ));
     } else {
         let well_inner_w = w.saturating_sub(8).max(8) as usize;
@@ -1986,7 +1766,7 @@ fn build_verify_card(
         };
         for (idx, line_txt) in wrapped.into_iter().take(max_lines).enumerate() {
             let mut lb = LineBuilder::new();
-            push_left_rim(&mut lb, border_fg, card_bg, None);
+            push_wall(&mut lb, border_fg, card_bg, None);
             lb.push(" ", pad_s);
             lb.push_hit(
                 if idx == 0 { " $ " } else { "   " },
@@ -2005,12 +1785,12 @@ fn build_verify_card(
                 well_hit.clone(),
             );
             lb.push(" ", pad_s);
-            push_right_shadow(&mut lb, shadow_fg, t.chassis, None);
+            push_wall(&mut lb, border_fg, card_bg, None);
             rows.push(lb.finish());
         }
         if extra > 0 {
             let mut lb = LineBuilder::new();
-            push_left_rim(&mut lb, border_fg, card_bg, None);
+            push_wall(&mut lb, border_fg, card_bg, None);
             lb.push(" ", pad_s);
             lb.push_hit(
                 format!(" … +{extra} more line{}", if extra == 1 { "" } else { "s" }),
@@ -2024,23 +1804,21 @@ fn build_verify_card(
                 well_hit,
             );
             lb.push(" ", pad_s);
-            push_right_shadow(&mut lb, shadow_fg, t.chassis, None);
+            push_wall(&mut lb, border_fg, card_bg, None);
             rows.push(lb.finish());
         }
     }
 
-    // Bottom 3D extruded keycap skirt + brutalist corner `▀▀▀▘`
-    rows.push(keycap_lip_line(w, lip_fg, shadow_fg, t.chassis, None));
+    // Bottom thick lip `┕━━━┙` on `card_bg`
+    rows.push(frame_lip_line(w, lip_fg, card_bg, None));
     rows
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_inline_output_well(
     app: &App,
     res: &CommandResult,
     card_w: u16,
     border_fg: Color,
-    shadow_fg: Color,
     card_bg: Color,
     well_bg: Color,
     max_lines: usize,
@@ -2068,10 +1846,10 @@ fn build_inline_output_well(
         } else {
             " Copy "
         };
-        let copy_w = UnicodeWidthStr::width(copy_chip) as u16 + 1; // chip + ▌
+        let copy_w = UnicodeWidthStr::width(copy_chip) as u16;
         let summary = format!(" Exit {}  {}ms", res.exit_code, res.duration_ms);
         let mut lb = LineBuilder::new();
-        push_left_rim(&mut lb, border_fg, card_bg, None);
+        push_wall(&mut lb, border_fg, card_bg, None);
         lb.push(" ", pad_s);
         lb.push("▎", Style::default().fg(rail_fg).bg(well_bg));
         lb.push(
@@ -2097,11 +1875,10 @@ fn build_inline_output_well(
             label: "Output".to_string(),
             text: combined,
         };
-        lb.push_hit(copy_chip, chip_style, copy_act.clone());
-        lb.push_hit("▌", Style::default().fg(t.oled_bg).bg(well_bg), copy_act);
+        lb.push_hit(copy_chip, chip_style, copy_act);
         lb.push(" ", well_s);
         lb.push(" ", pad_s);
-        push_right_shadow(&mut lb, shadow_fg, t.chassis, None);
+        push_wall(&mut lb, border_fg, card_bg, None);
         rows.push(lb.finish());
     }
 
@@ -2113,7 +1890,10 @@ fn build_inline_output_well(
             res.stdout.as_str(),
             if failed { t.oled_ink } else { t.led_ok },
         ),
-        (res.stderr.as_str(), t.oled_ink),
+        (
+            res.stderr.as_str(),
+            if failed { t.led_err } else { t.oled_ink },
+        ),
     ] {
         if text.trim().is_empty() {
             continue;
@@ -2128,19 +1908,19 @@ fn build_inline_output_well(
     let extra = all_out_lines.len().saturating_sub(max_lines);
     for (wrapped, fg) in all_out_lines.into_iter().take(max_lines) {
         let mut lb = LineBuilder::new();
-        push_left_rim(&mut lb, border_fg, card_bg, None);
+        push_wall(&mut lb, border_fg, card_bg, None);
         lb.push(" ", pad_s);
         lb.push("▎ ", Style::default().fg(rail_fg).bg(well_bg));
         lb.push(wrapped, Style::default().fg(fg).bg(well_bg));
         lb.push_pad_to(card_w.saturating_sub(2), ' ', well_s);
         lb.push(" ", pad_s);
-        push_right_shadow(&mut lb, shadow_fg, t.chassis, None);
+        push_wall(&mut lb, border_fg, card_bg, None);
         rows.push(lb.finish());
     }
 
     if extra > 0 {
         let mut lb = LineBuilder::new();
-        push_left_rim(&mut lb, border_fg, card_bg, None);
+        push_wall(&mut lb, border_fg, card_bg, None);
         lb.push(" ", pad_s);
         lb.push("▎ ", Style::default().fg(rail_fg).bg(well_bg));
         lb.push(
@@ -2149,7 +1929,7 @@ fn build_inline_output_well(
         );
         lb.push_pad_to(card_w.saturating_sub(2), ' ', well_s);
         lb.push(" ", pad_s);
-        push_right_shadow(&mut lb, shadow_fg, t.chassis, None);
+        push_wall(&mut lb, border_fg, card_bg, None);
         rows.push(lb.finish());
     }
 
@@ -2167,14 +1947,14 @@ fn build_fallback_output_card(app: &App, res: &CommandResult, w: u16) -> Vec<Vir
     } else {
         t.led_ok
     };
-    let shadow_fg = if failed { t.err_shadow } else { t.ok_shadow };
+    let lip_fg = if failed { t.led_err } else { t.led_ok };
     let pad_s = Style::default().bg(card_bg);
     let mut rows = Vec::new();
 
-    rows.push(keycap_top_line(w, border_fg, t.chassis, None));
+    rows.push(frame_top_line(w, border_fg, card_bg, None));
 
     let mut hdr = LineBuilder::new();
-    push_left_rim(&mut hdr, border_fg, card_bg, None);
+    push_wall(&mut hdr, border_fg, card_bg, None);
     hdr.push(" ", pad_s);
     hdr.push(
         "Output  ",
@@ -2189,13 +1969,12 @@ fn build_fallback_output_card(app: &App, res: &CommandResult, w: u16) -> Vec<Vir
         Style::default().fg(t.muted).bg(card_bg),
     );
     hdr.push_pad_to(w.saturating_sub(1), ' ', pad_s);
-    push_right_shadow(&mut hdr, shadow_fg, t.chassis, None);
+    push_wall(&mut hdr, border_fg, card_bg, None);
     rows.push(hdr.finish());
 
-    let well_bg = if failed { t.oled_fault_bg } else { t.oled_bg };
     rows.extend(build_inline_output_well(
-        app, res, w, border_fg, shadow_fg, card_bg, well_bg, 6,
+        app, res, w, border_fg, card_bg, t.oled_bg, 6,
     ));
-    rows.push(keycap_lip_line(w, border_fg, shadow_fg, t.chassis, None));
+    rows.push(frame_lip_line(w, lip_fg, card_bg, None));
     rows
 }

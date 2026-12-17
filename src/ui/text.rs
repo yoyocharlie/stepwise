@@ -585,137 +585,81 @@ fn draw_framed_cap_row(buf: &mut Buffer, x: u16, y: u16, w: u16, caps: [&str; 3]
     }
 }
 
-pub fn draw_keycap_top_row(
-    buf: &mut Buffer,
-    x: u16,
-    y: u16,
-    w: u16,
-    border_fg: Color,
-    surround_bg: Color,
-) {
-    if w == 0 {
-        return;
-    }
-    let body_w = w.saturating_sub(1).max(1);
-    draw_char_row(
-        buf,
-        x,
-        y,
-        body_w,
-        "▁",
-        Style::default().fg(border_fg).bg(surround_bg),
-    );
-    if w >= 2 {
-        draw_char_row(
-            buf,
-            x.saturating_add(body_w),
-            y,
-            1,
-            " ",
-            Style::default().bg(surround_bg),
-        );
-    }
-}
-
-pub fn draw_keycap_lip_row(
-    buf: &mut Buffer,
-    x: u16,
-    y: u16,
-    w: u16,
-    lip_fg: Color,
-    shadow_fg: Color,
-    surround_bg: Color,
-) {
-    if w == 0 {
-        return;
-    }
-    let body_w = w.saturating_sub(1).max(1);
-    draw_char_row(
-        buf,
-        x,
-        y,
-        body_w,
-        "▀",
-        Style::default().fg(lip_fg).bg(surround_bg),
-    );
-    if w >= 2 {
-        draw_char_row(
-            buf,
-            x.saturating_add(body_w),
-            y,
-            1,
-            "▘",
-            Style::default().fg(shadow_fg).bg(surround_bg),
-        );
-    }
-}
-
-pub fn draw_recessed_top_row(buf: &mut Buffer, x: u16, y: u16, w: u16, fg: Color, bg: Color) {
+pub fn draw_box_top_row(buf: &mut Buffer, x: u16, y: u16, w: u16, fg: Color, bg: Color) {
     draw_framed_cap_row(
         buf,
         x,
         y,
         w,
-        ["▗", "▄", "▖"],
+        ["┌", "─", "┐"],
         Style::default().fg(fg).bg(bg),
     );
 }
 
-pub fn draw_recessed_bot_row(buf: &mut Buffer, x: u16, y: u16, w: u16, fg: Color, bg: Color) {
+pub fn draw_box_lip_row(buf: &mut Buffer, x: u16, y: u16, w: u16, fg: Color, bg: Color) {
     draw_framed_cap_row(
         buf,
         x,
         y,
         w,
-        ["▝", "▀", "▘"],
+        ["┕", "━", "┙"],
         Style::default().fg(fg).bg(bg),
     );
 }
 
-pub fn keycap_top_line(
+pub fn draw_heavy_box_top_row(buf: &mut Buffer, x: u16, y: u16, w: u16, fg: Color, bg: Color) {
+    draw_framed_cap_row(
+        buf,
+        x,
+        y,
+        w,
+        ["┏", "━", "┓"],
+        Style::default().fg(fg).bg(bg),
+    );
+}
+
+pub fn draw_heavy_box_bot_row(buf: &mut Buffer, x: u16, y: u16, w: u16, fg: Color, bg: Color) {
+    draw_framed_cap_row(
+        buf,
+        x,
+        y,
+        w,
+        ["┗", "━", "┛"],
+        Style::default().fg(fg).bg(bg),
+    );
+}
+
+fn framed_line(
     w: u16,
-    border_fg: Color,
-    surround_bg: Color,
+    caps: [&str; 3],
+    fg: Color,
+    bg: Color,
     hit: Option<HitAction>,
 ) -> VirtualLine {
     let mut lb = LineBuilder::new();
-    let body_w = w.saturating_sub(1).max(1) as usize;
-    let rim_s = Style::default().fg(border_fg).bg(surround_bg);
-    let bg_s = Style::default().bg(surround_bg);
-    if let Some(action) = hit {
-        lb.push_hit("▁".repeat(body_w), rim_s, action);
+    let style = Style::default().fg(fg).bg(bg);
+    let [left, mid, right] = caps;
+    let s = if w == 0 {
+        String::new()
+    } else if w == 1 {
+        mid.to_string()
     } else {
-        lb.push("▁".repeat(body_w), rim_s);
-    }
-    if w >= 2 {
-        lb.push(" ", bg_s);
+        format!("{left}{}{right}", mid.repeat((w - 2) as usize))
+    };
+    if let Some(action) = hit {
+        lb.push_hit(s, style, action);
+    } else {
+        lb.push(s, style);
     }
     lb.finish()
 }
 
-pub fn keycap_lip_line(
-    w: u16,
-    lip_fg: Color,
-    shadow_fg: Color,
-    surround_bg: Color,
-    hit: Option<HitAction>,
-) -> VirtualLine {
-    let mut lb = LineBuilder::new();
-    let body_w = w.saturating_sub(1).max(1) as usize;
-    let lip_s = Style::default().fg(lip_fg).bg(surround_bg);
-    let corner_s = Style::default().fg(shadow_fg).bg(surround_bg);
-    if let Some(action) = hit {
-        lb.push_hit("▀".repeat(body_w), lip_s, action.clone());
-        if w >= 2 {
-            lb.push_hit("▘", corner_s, action);
-        }
-    } else {
-        lb.push("▀".repeat(body_w), lip_s);
-        if w >= 2 {
-            lb.push("▘", corner_s);
-        }
-    }
-    lb.finish()
+pub fn frame_top_line(w: u16, fg: Color, bg: Color, hit: Option<HitAction>) -> VirtualLine {
+    framed_line(w, ["┌", "─", "┐"], fg, bg, hit)
+}
+
+pub fn frame_lip_line(w: u16, fg: Color, bg: Color, hit: Option<HitAction>) -> VirtualLine {
+    framed_line(w, ["┕", "━", "┙"], fg, bg, hit)
 }
 
 #[cfg(test)]
