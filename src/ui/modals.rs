@@ -88,7 +88,7 @@ fn render_help_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         app,
         area,
         modal,
-        " ◢ ",
+        " ◆ ",
         t.accent_keycap(),
         "Controls",
         t.bezel,
@@ -236,7 +236,7 @@ fn render_note_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     let (stamp, stamp_style, title, border_fg) = if mark_blocked {
         (" ▲ ", t.warn_keycap(), "Blocker reason", t.warn_ink)
     } else {
-        (" ◢ ", t.accent_keycap(), "Channel note", t.accent)
+        (" ◆ ", t.accent_keycap(), "Channel note", t.accent)
     };
     let inner = prepare_modal_frame(
         frame,
@@ -338,7 +338,7 @@ fn render_picker_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         app,
         area,
         modal,
-        " ◢ ",
+        " ◆ ",
         t.accent_keycap(),
         "Switch guide",
         t.accent,

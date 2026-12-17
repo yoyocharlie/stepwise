@@ -557,30 +557,112 @@ pub fn draw_lip_row(buf: &mut Buffer, x: u16, y: u16, w: u16, fg: Color, bg: Col
     draw_char_row(buf, x, y, w, "▀", Style::default().fg(fg).bg(bg));
 }
 
-pub fn draw_oled_top_rim(
-    buf: &mut Buffer,
-    x: u16,
-    y: u16,
-    w: u16,
-    oled_bg: Color,
-    surround: Color,
-) {
-    draw_char_row(buf, x, y, w, "▄", Style::default().fg(oled_bg).bg(surround));
+pub fn draw_heavy_rule_row(buf: &mut Buffer, x: u16, y: u16, w: u16, fg: Color, bg: Color) {
+    draw_char_row(buf, x, y, w, "━", Style::default().fg(fg).bg(bg));
 }
 
-pub fn draw_oled_bot_rim(
-    buf: &mut Buffer,
-    x: u16,
-    y: u16,
-    w: u16,
-    oled_bg: Color,
-    surround: Color,
-) {
-    draw_char_row(buf, x, y, w, "▀", Style::default().fg(oled_bg).bg(surround));
+pub fn draw_light_rule_row(buf: &mut Buffer, x: u16, y: u16, w: u16, fg: Color, bg: Color) {
+    draw_char_row(buf, x, y, w, "─", Style::default().fg(fg).bg(bg));
 }
 
-pub fn draw_groove_row(buf: &mut Buffer, x: u16, y: u16, w: u16, groove_fg: Color, bg: Color) {
-    draw_char_row(buf, x, y, w, "▁", Style::default().fg(groove_fg).bg(bg));
+fn draw_framed_cap_row(buf: &mut Buffer, x: u16, y: u16, w: u16, caps: [&str; 3], style: Style) {
+    if y < buf.area.y || y >= buf.area.y.saturating_add(buf.area.height) || w == 0 {
+        return;
+    }
+    let [left, mid, right] = caps;
+    let end_x = x.saturating_add(w);
+    let clip_start = x.max(buf.area.x);
+    let clip_end = end_x.min(buf.area.x.saturating_add(buf.area.width));
+    for col in clip_start..clip_end {
+        let sym = if w == 1 {
+            mid
+        } else if col == x {
+            left
+        } else if col + 1 == end_x {
+            right
+        } else {
+            mid
+        };
+        let cell = &mut buf[(col, y)];
+        cell.set_symbol(sym);
+        cell.set_style(style);
+    }
+}
+
+pub fn draw_box_top_row(buf: &mut Buffer, x: u16, y: u16, w: u16, fg: Color, bg: Color) {
+    draw_framed_cap_row(
+        buf,
+        x,
+        y,
+        w,
+        ["┌", "─", "┐"],
+        Style::default().fg(fg).bg(bg),
+    );
+}
+
+pub fn draw_box_lip_row(buf: &mut Buffer, x: u16, y: u16, w: u16, fg: Color, bg: Color) {
+    draw_framed_cap_row(
+        buf,
+        x,
+        y,
+        w,
+        ["┕", "━", "┙"],
+        Style::default().fg(fg).bg(bg),
+    );
+}
+
+pub fn draw_heavy_box_top_row(buf: &mut Buffer, x: u16, y: u16, w: u16, fg: Color, bg: Color) {
+    draw_framed_cap_row(
+        buf,
+        x,
+        y,
+        w,
+        ["┏", "━", "┓"],
+        Style::default().fg(fg).bg(bg),
+    );
+}
+
+pub fn draw_heavy_box_bot_row(buf: &mut Buffer, x: u16, y: u16, w: u16, fg: Color, bg: Color) {
+    draw_framed_cap_row(
+        buf,
+        x,
+        y,
+        w,
+        ["┗", "━", "┛"],
+        Style::default().fg(fg).bg(bg),
+    );
+}
+
+pub fn frame_top_line(w: u16, fg: Color, bg: Color, hit: Option<HitAction>) -> VirtualLine {
+    let mut lb = LineBuilder::new();
+    let s = Style::default().fg(fg).bg(bg);
+    let txt = if w >= 2 {
+        format!("┌{}┐", "─".repeat(w.saturating_sub(2) as usize))
+    } else {
+        "─".repeat(w as usize)
+    };
+    if let Some(action) = hit {
+        lb.push_hit(txt, s, action);
+    } else {
+        lb.push(txt, s);
+    }
+    lb.finish()
+}
+
+pub fn frame_lip_line(w: u16, fg: Color, bg: Color, hit: Option<HitAction>) -> VirtualLine {
+    let mut lb = LineBuilder::new();
+    let s = Style::default().fg(fg).bg(bg);
+    let txt = if w >= 2 {
+        format!("┕{}┙", "━".repeat(w.saturating_sub(2) as usize))
+    } else {
+        "━".repeat(w as usize)
+    };
+    if let Some(action) = hit {
+        lb.push_hit(txt, s, action);
+    } else {
+        lb.push(txt, s);
+    }
+    lb.finish()
 }
 
 #[cfg(test)]

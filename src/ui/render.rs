@@ -49,16 +49,22 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         app.deck_rect = body;
         render_empty_standby(frame, app, body);
     } else {
-        let is_wide = area.width >= 104;
-        let is_medium = area.width >= 78 && area.width < 104;
         let is_narrow = area.width < 78;
         let is_short = area.height < 24;
 
         let right_area = if app.zen_mode {
             app.channels_rect = Rect::default();
             body
-        } else if is_wide || is_medium {
-            let strip_w = if is_wide { 26 } else { 22 };
+        } else if !is_narrow {
+            let strip_w: u16 = if area.width >= 140 {
+                34
+            } else if area.width >= 112 {
+                30
+            } else if area.width >= 92 {
+                26
+            } else {
+                24
+            };
             let cols = Layout::default()
                 .direction(Direction::Horizontal)
                 .constraints([Constraint::Length(strip_w), Constraint::Min(20)])
@@ -100,7 +106,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
                     let mut oled_h = if is_short {
                         ((right_area.height as u32 * 38) / 100).clamp(6, 9) as u16
                     } else {
-                        ((right_area.height as u32 * 36) / 100).clamp(8, 13) as u16
+                        ((right_area.height as u32 * 34) / 100).clamp(9, 14) as u16
                     };
                     if confirm_open {
                         oled_h = oled_h
@@ -873,6 +879,43 @@ mod tests {
             let txt = draw_text(&mut app, w, h);
             assert!(txt.contains("Standby"), "missing standby at {w}x{h}");
         }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn responsive_patchbay_widths_and_widescreen_framed_cards() {
+        let (mut app, dir) = make_test_app("responsive-widths", None);
+        app.hw_mode = HwMode::Coop;
+
+        for (w, h, expected_strip_w, expect_full_5row) in [
+            (180u16, 52u16, 34u16, true),
+            (140, 40, 34, true),
+            (120, 36, 30, true),
+            (112, 36, 30, true),
+            (100, 36, 26, true),
+            (92, 30, 26, false),
+            (84, 36, 24, true),
+            (78, 28, 24, false),
+        ] {
+            let txt = draw_text(&mut app, w, h);
+            assert_eq!(
+                app.channels_rect.width, expected_strip_w,
+                "unexpected patchbay width at {w}x{h}"
+            );
+            assert!(txt.contains("◆ stepwise"), "missing ◆ stepwise at {w}x{h}");
+            if expect_full_5row {
+                assert!(txt.contains("CH 01"), "missing framed CH 01 at {w}x{h}");
+            }
+            assert!(txt.contains('┌'), "missing top card frame at {w}x{h}");
+            assert!(txt.contains('┕'), "missing bottom card lip at {w}x{h}");
+            assert!(txt.contains('┏'), "missing stopwatch bezel at {w}x{h}");
+        }
+
+        // Narrow horizontal rack below 78 cols
+        let _ = draw_text(&mut app, 72, 26);
+        assert_eq!(app.channels_rect.width, 72);
+        assert_eq!(app.channels_rect.height, 3);
 
         let _ = std::fs::remove_dir_all(dir);
     }

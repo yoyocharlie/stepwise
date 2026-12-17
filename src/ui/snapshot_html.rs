@@ -1,5 +1,5 @@
 use crate::demo::demo_guide;
-use crate::model::{utc_now_iso, CommandResult, OledRole};
+use crate::model::{utc_now_iso, CommandResult, Guide, OledRole};
 use crate::store::Store;
 use crate::ui::app::{App, HwMode, Mode};
 use crate::ui::render::render;
@@ -253,19 +253,19 @@ fn write_snapshot_gallery(dir: &Path, entries: &[(&str, &str, &str, String)]) {
   body {{ margin: 0; padding: 28px; background: #0c0d0c; color: #e5e7e1; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }}
   h1 {{ margin: 0 0 6px 0; font-size: 20px; }}
   .lead {{ margin: 0 0 24px 0; font-size: 13px; color: #91978c; }}
-  .grid {{ display: flex; flex-direction: column; gap: 28px; max-width: 1200px; margin: 0 auto; }}
+  .grid {{ display: flex; flex-direction: column; gap: 28px; max-width: 1560px; margin: 0 auto; }}
   .card {{ background: #141613; border: 1px solid #2b2e29; border-radius: 12px; overflow: hidden; }}
   .card-hdr {{ display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #262924; font-size: 13px; }}
   .card-hdr span {{ color: #8c9288; flex: 1; }}
   .card-hdr a {{ color: #ff551a; text-decoration: none; font-weight: 600; }}
-  iframe {{ width: 100%; height: 640px; border: 0; background: #0d0e0d; }}
+  iframe {{ width: 100%; height: 680px; border: 0; background: #0d0e0d; }}
 </style>
 </head>
 <body>
   <div class="grid">
     <div>
       <h1>stepwise — Tactile Field Deck &amp; Recessed OLED</h1>
-      <p class="lead">7 canonical QA visual snapshots rendered straight from ratatui TestBackend buffers.</p>
+      <p class="lead">8 canonical QA visual snapshots rendered straight from ratatui TestBackend buffers.</p>
     </div>
     {cards}
   </div>
@@ -505,6 +505,103 @@ fn generate_visual_snapshots() {
                 &buf,
                 "07 — Field Chalk · Empty Standby",
                 "110×32 · Recessed OLED standby screen",
+            ),
+        ));
+    }
+
+    // 8. 08_phosphor_widescreen_git.html (170x46, Radar Phosphor, real-world Git guide on widescreen)
+    {
+        let (store, dir) = temp_snapshot_store("08");
+        temp_dirs.push(dir);
+        let mut g: Guide = serde_json::from_str(
+            r#"{
+                "id": "init-git-github",
+                "title": "Init Git repo & push to GitHub",
+                "summary": "Initialize a local git repository on main, commit files, create the remote repo on GitHub, and push.",
+                "cwd": "/Users/michellepixler/repos/stepwise-test",
+                "steps": [
+                    {
+                        "id": "init-repo",
+                        "title": "Initialize local git repo",
+                        "action": "Run the command below to initialize git on branch main inside your workspace directory, then run Verify.",
+                        "items": [
+                            {
+                                "kind": "command",
+                                "label": "Init repo",
+                                "content": "cd /Users/michellepixler/repos/stepwise-test && git init -b main"
+                            }
+                        ],
+                        "verify": "git -C /Users/michellepixler/repos/stepwise-test rev-parse --is-inside-work-tree",
+                        "expect": "Git outputs true and creates a fresh .git directory targeting branch main."
+                    },
+                    {
+                        "id": "initial-commit",
+                        "title": "Stage files & create initial commit",
+                        "action": "Stage all tracked project files and record your first commit.",
+                        "items": [
+                            {
+                                "kind": "command",
+                                "label": "Initial commit",
+                                "content": "cd /Users/michellepixler/repos/stepwise-test && git add . && git commit -m \"Initial commit\""
+                            }
+                        ]
+                    },
+                    {
+                        "id": "create-remote",
+                        "title": "Create GitHub repository",
+                        "action": "Open GitHub to create an empty repository without README or license.",
+                        "urls": [
+                            {
+                                "label": "New GitHub Repository",
+                                "url": "https://github.com/new"
+                            }
+                        ]
+                    },
+                    {
+                        "id": "push-main",
+                        "title": "Add origin & push main",
+                        "action": "Connect your local branch to the remote origin and push main.",
+                        "items": [
+                            {
+                                "kind": "command",
+                                "label": "Push main",
+                                "content": "git push -u origin main"
+                            }
+                        ]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        g.push_message(
+            OledRole::Claude,
+            Some("init-repo".to_string()),
+            "Ready to initialize /Users/michellepixler/repos/stepwise-test on branch main. Press x to run Init repo or v to verify.",
+        );
+        store.save_new_or_replace(&mut g).unwrap();
+        store.set_current(&g.id).unwrap();
+
+        let mut app = App::new(store, None, Some(ThemeMode::Phosphor));
+        app.hw_mode = HwMode::Coop;
+        app.started_at = Instant::now() - Duration::from_secs(15); // 00:15
+        let buf = draw_to_buffer(&mut app, 170, 46);
+        let txt = buffer_text(&buf);
+        assert!(txt.contains("◆ stepwise"));
+        assert!(txt.contains("Init Git repo & push to GitHub"));
+        assert!(txt.contains("CH 01"));
+        assert!(txt.contains("Initialize local git repo"));
+        assert!(txt.contains("Init repo"));
+        assert!(txt.contains("Verify"));
+        assert!(txt.contains("Expected"));
+        assert!(txt.contains("Phosphor"));
+        outputs.push((
+            "08_phosphor_widescreen_git.html",
+            "08 — Radar Phosphor · Widescreen Real-World Git Guide",
+            "170×46 · 34-col Patchbay, 112-col capped framed Deck cards, high-contrast Radar Phosphor",
+            buffer_to_html(
+                &buf,
+                "08 — Radar Phosphor · Widescreen Real-World Git Guide",
+                "170×46 · Real-world iTerm2 widescreen comparison",
             ),
         ));
     }

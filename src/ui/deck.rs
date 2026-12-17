@@ -4,8 +4,9 @@ use crate::model::{
 use crate::ui::app::{App, Focus, HitAction, HitRegion, HwMode, Mode};
 use crate::ui::runner::{RunKind, StepRuntimeOutputs};
 use crate::ui::text::{
-    fill_rect, merge_virtual_lines, pad_or_truncate, register_line_hits, render_input_with_cursor,
-    truncate_display, truncate_mid, wrap_text, LineBuilder, VirtualLine,
+    fill_rect, frame_lip_line, frame_top_line, merge_virtual_lines, pad_or_truncate,
+    register_line_hits, render_input_with_cursor, truncate_display, truncate_mid, wrap_text,
+    LineBuilder, VirtualLine,
 };
 use crate::ui::theme::Theme;
 use ratatui::layout::Rect;
@@ -30,7 +31,8 @@ pub fn render_deck(frame: &mut Frame, app: &mut App, area: Rect, is_narrow: bool
 
     let side_pad = if area.width >= 40 { 2u16 } else { 1u16 };
     let content_x = area.x + side_pad;
-    let content_w = area.width.saturating_sub(side_pad * 2);
+    let inner_avail_w = area.width.saturating_sub(side_pad * 2);
+    let content_w = inner_avail_w.min(138);
     if content_w < 12 {
         return;
     }
@@ -151,22 +153,28 @@ fn kind_display(kind: CopyKind) -> &'static str {
     }
 }
 
-fn push_rail_hit(
-    lb: &mut LineBuilder,
-    focused: bool,
-    t: Theme,
+fn kind_tag_lower(kind: CopyKind) -> &'static str {
+    match kind {
+        CopyKind::Command => "command",
+        CopyKind::Query => "query",
+        CopyKind::Code => "code",
+        CopyKind::Text => "text",
+        CopyKind::Env => "env",
+    }
+}
+
+struct FramedCard {
+    lines: Vec<VirtualLine>,
+    border_fg: Color,
     card_bg: Color,
-    hit: Option<HitAction>,
-) {
-    let (glyph, style) = if focused {
-        ("▎", Style::default().fg(t.accent).bg(card_bg))
-    } else {
-        (" ", Style::default().bg(card_bg))
-    };
+}
+
+fn push_wall(lb: &mut LineBuilder, border_fg: Color, surround_bg: Color, hit: Option<HitAction>) {
+    let s = Style::default().fg(border_fg).bg(surround_bg);
     if let Some(action) = hit {
-        lb.push_hit(glyph, style, action);
+        lb.push_hit("│", s, action);
     } else {
-        lb.push(glyph, style);
+        lb.push("│", s);
     }
 }
 
@@ -322,7 +330,7 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
         let wrapped = wrap_text(caution, width.saturating_sub(5).max(8) as usize);
         for (idx, line_txt) in wrapped.into_iter().enumerate() {
             let mut lb = LineBuilder::new();
-            lb.push("▎", Style::default().fg(t.accent_oled).bg(t.oled_bg));
+            lb.push("▎", Style::default().fg(t.accent).bg(t.oled_bg));
             lb.push(
                 if idx == 0 { " ▲ " } else { "   " },
                 Style::default()
@@ -426,7 +434,7 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
             action_idx += 1;
         }
 
-        let render_spec = |spec: &PadSpec<'_>, card_w: u16, app: &App| -> Vec<VirtualLine> {
+        let render_spec = |spec: &PadSpec<'_>, card_w: u16, app: &App| -> FramedCard {
             match spec {
                 PadSpec::Url {
                     action_idx: ai,
@@ -460,17 +468,10 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
         let mut i = 0;
         while i < specs.len() {
             if !specs[i].is_full() && i + 1 < specs.len() && !specs[i + 1].is_full() {
-                let left_lines = render_spec(&specs[i], left_col_w, app);
-                let right_lines = render_spec(&specs[i + 1], right_col_w, app);
+                let left_card = render_spec(&specs[i], left_col_w, app);
+                let right_card = render_spec(&specs[i + 1], right_col_w, app);
                 let start_row = out.len() as u16;
-                emit_paired_cards(
-                    &mut out,
-                    left_lines,
-                    left_col_w,
-                    right_lines,
-                    right_col_w,
-                    t,
-                );
+                emit_paired_cards(&mut out, left_card, left_col_w, right_card, right_col_w, t);
                 let end_row = out.len() as u16;
                 record_range(
                     &mut app.action_line_ranges,
@@ -486,9 +487,9 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
                 );
                 i += 2;
             } else {
-                let card_lines = render_spec(&specs[i], width, app);
+                let card = render_spec(&specs[i], width, app);
                 let start_row = out.len() as u16;
-                out.extend(card_lines);
+                out.extend(card.lines);
                 let end_row = out.len() as u16;
                 record_range(
                     &mut app.action_line_ranges,
@@ -502,10 +503,13 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
         out.push(blank_chassis(width, t));
     }
 
-    // 7. Full-Width Transport Cards (`step.items`)
+    // 7. Full-Width Framed Transport Cards (`step.items`)
     let runtime = app.step_outputs.get(&step.id).cloned();
     if !step.items.is_empty() {
         for (bi, item) in step.items.iter().enumerate() {
+            if bi > 0 {
+                out.push(blank_chassis(width, t));
+            }
             let ai = action_idx;
             action_idx += 1;
             let start_row = out.len() as u16;
@@ -527,7 +531,7 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
         out.push(blank_chassis(width, t));
     }
 
-    // 8. Full-Width Verify Unit Card (`step.verify`)
+    // 8. Full-Width Framed Verify Unit Card (`step.verify`)
     if let Some(ref verify_cmd) = step.verify {
         let ai = action_idx;
         action_idx += 1;
@@ -548,7 +552,7 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
         out.push(blank_chassis(width, t));
     }
 
-    // 9. Tactile Input Buffer Slots + Send values keycap (`step.inputs`)
+    // 9. Framed Tactile Input Buffer Slots + Send values keycap (`step.inputs`)
     if !step.inputs.is_empty() {
         let mut i = 0;
         while i < step.inputs.len() {
@@ -557,7 +561,7 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
             if can_two_col && i + 1 < step.inputs.len() {
                 let right_ai = action_idx;
                 action_idx += 1;
-                let left_lines = build_input_pad(
+                let left_card = build_input_pad(
                     app,
                     i,
                     left_ai + 1,
@@ -565,7 +569,7 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
                     left_col_w,
                     deck_focused && app.selected_action == left_ai,
                 );
-                let right_lines = build_input_pad(
+                let right_card = build_input_pad(
                     app,
                     i + 1,
                     right_ai + 1,
@@ -574,20 +578,13 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
                     deck_focused && app.selected_action == right_ai,
                 );
                 let start_row = out.len() as u16;
-                emit_paired_cards(
-                    &mut out,
-                    left_lines,
-                    left_col_w,
-                    right_lines,
-                    right_col_w,
-                    t,
-                );
+                emit_paired_cards(&mut out, left_card, left_col_w, right_card, right_col_w, t);
                 let end_row = out.len() as u16;
                 record_range(&mut app.action_line_ranges, left_ai, start_row, end_row);
                 record_range(&mut app.action_line_ranges, right_ai, start_row, end_row);
                 i += 2;
             } else {
-                let lines = build_input_pad(
+                let card = build_input_pad(
                     app,
                     i,
                     left_ai + 1,
@@ -596,7 +593,7 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
                     deck_focused && app.selected_action == left_ai,
                 );
                 let start_row = out.len() as u16;
-                out.extend(lines);
+                out.extend(card.lines);
                 let end_row = out.len() as u16;
                 record_range(&mut app.action_line_ranges, left_ai, start_row, end_row);
                 i += 1;
@@ -647,19 +644,27 @@ fn build_deck_lines(app: &mut App, step: &Step, width: u16, is_narrow: bool) -> 
         }
     }
 
-    // 11. Expected (`step.expect`) & Note / Blocked (`step.note`) unboxed strips
+    // 11. Expected (`step.expect`) & Note / Blocked (`step.note`) accented strips
     if let Some(ref expect) = step.expect {
-        let prefix = " Expected  ";
-        let prefix_w = UnicodeWidthStr::width(prefix) as u16;
+        let glyph = " ◆ ";
+        let label = "Expected  ";
+        let prefix_w = (UnicodeWidthStr::width(glyph) + UnicodeWidthStr::width(label)) as u16;
         let wrapped = wrap_text(expect, width.saturating_sub(prefix_w + 2) as usize);
         for (idx, line_txt) in wrapped.into_iter().enumerate() {
             let mut lb = LineBuilder::new();
             lb.push("▎", Style::default().fg(t.ok_ink).bg(t.chassis));
             if idx == 0 {
                 lb.push(
-                    prefix,
+                    glyph,
                     Style::default()
-                        .fg(t.muted)
+                        .fg(t.ok_ink)
+                        .bg(t.chassis)
+                        .add_modifier(Modifier::BOLD),
+                );
+                lb.push(
+                    label,
+                    Style::default()
+                        .fg(t.ink)
                         .bg(t.chassis)
                         .add_modifier(Modifier::BOLD),
                 );
@@ -752,44 +757,52 @@ fn record_range(ranges: &mut [(u16, u16)], idx: usize, start: u16, end: u16) {
     }
 }
 
-fn card_filler_line(card_w: u16, card_lines: &[VirtualLine], t: Theme) -> VirtualLine {
+fn card_filler_line(
+    card_w: u16,
+    card_lines: &[VirtualLine],
+    border_fg: Color,
+    card_bg: Color,
+    t: Theme,
+) -> VirtualLine {
     let hit_opt = card_lines
         .iter()
         .find_map(|vl| vl.hits.first().map(|h| h.action.clone()));
     let mut lb = LineBuilder::new();
-    let style = Style::default().bg(t.pad);
-    if let Some(action) = hit_opt {
-        lb.push_hit_pad_to(card_w, ' ', style, action);
+    let style = Style::default().bg(card_bg);
+    push_wall(&mut lb, border_fg, t.chassis, hit_opt.clone());
+    if let Some(action) = hit_opt.clone() {
+        lb.push_hit_pad_to(card_w.saturating_sub(1), ' ', style, action);
     } else {
-        lb.push_pad_to(card_w, ' ', style);
+        lb.push_pad_to(card_w.saturating_sub(1), ' ', style);
     }
+    push_wall(&mut lb, border_fg, t.chassis, hit_opt);
     lb.finish()
 }
 
-/// Aligns two side-by-side cards so their extruded bottom lips sit on the exact same row,
-/// propagating hit actions onto any filler rows.
+/// Aligns two side-by-side framed cards so their bottom `┕━━━┙` lips sit on the exact same row,
+/// preserving continuous vertical `│` side walls and propagating hit actions onto any filler rows.
 fn emit_paired_cards(
     out: &mut Vec<VirtualLine>,
-    mut left: Vec<VirtualLine>,
+    mut left: FramedCard,
     left_w: u16,
-    mut right: Vec<VirtualLine>,
+    mut right: FramedCard,
     right_w: u16,
     t: Theme,
 ) {
-    let left_lip = left.pop();
-    let right_lip = right.pop();
-    let max_body = left.len().max(right.len());
+    let left_lip = left.lines.pop();
+    let right_lip = right.lines.pop();
+    let max_body = left.lines.len().max(right.lines.len());
 
-    while left.len() < max_body {
-        let filler = card_filler_line(left_w, &left, t);
-        left.push(filler);
+    while left.lines.len() < max_body {
+        let filler = card_filler_line(left_w, &left.lines, left.border_fg, left.card_bg, t);
+        left.lines.push(filler);
     }
-    while right.len() < max_body {
-        let filler = card_filler_line(right_w, &right, t);
-        right.push(filler);
+    while right.lines.len() < max_body {
+        let filler = card_filler_line(right_w, &right.lines, right.border_fg, right.card_bg, t);
+        right.lines.push(filler);
     }
 
-    for (l, r) in left.into_iter().zip(right) {
+    for (l, r) in left.lines.into_iter().zip(right.lines) {
         out.push(merge_virtual_lines(l, left_w, 2, t.chassis, r));
     }
 
@@ -805,12 +818,26 @@ fn build_url_pad(
     item: &UrlItem,
     w: u16,
     focused: bool,
-) -> Vec<VirtualLine> {
+) -> FramedCard {
     let t = app.theme;
     let card_bg = if focused { t.pad_hover } else { t.pad };
     let pad_s = Style::default().bg(card_bg);
     let opened = app.is_url_opened(step_id, &item.url);
     let flashed = app.is_recently_copied(&item.url);
+    let border_fg = if focused {
+        t.accent
+    } else if opened || flashed {
+        t.led_ok
+    } else {
+        t.pad_border
+    };
+    let lip_fg = if focused {
+        t.accent
+    } else if opened || flashed {
+        t.led_ok
+    } else {
+        t.pad_shadow
+    };
     let label = item.display_label().to_string();
     let open_hit = HitAction::OpenUrl {
         label: label.clone(),
@@ -821,26 +848,35 @@ fn build_url_pad(
         text: item.url.clone(),
     };
 
-    let mut rows = Vec::with_capacity(4);
+    let mut rows = Vec::with_capacity(5);
 
-    // Row 0: focused rail + keycap badge + right Copy chip + Open action
+    // Row 0: crisp top frame ┌───┐
+    rows.push(frame_top_line(
+        w,
+        border_fg,
+        t.chassis,
+        Some(open_hit.clone()),
+    ));
+
+    // Row 1: │ [1] badge + right Copy chip + Open action │
     {
         let copy_lbl = if flashed { " ● Copied " } else { " Copy " };
         let open_lbl = if opened { " ● Opened " } else { " ↗ Open " };
         let copy_w = UnicodeWidthStr::width(copy_lbl) as u16;
         let open_w = UnicodeWidthStr::width(open_lbl) as u16;
-        let show_copy = w >= copy_w + open_w + 10;
-        let right_w = open_w + if show_copy { copy_w + 1 } else { 0 };
+        let show_copy = w >= copy_w + open_w + 13;
+        let right_w = open_w + 1 + if show_copy { copy_w + 1 } else { 0 };
 
         let mut lb = LineBuilder::new();
-        push_rail_hit(&mut lb, focused, t, card_bg, Some(open_hit.clone()));
+        push_wall(&mut lb, border_fg, t.chassis, Some(open_hit.clone()));
+        lb.push_hit(" ", pad_s, open_hit.clone());
         let badge_style = if focused {
             t.accent_keycap()
         } else {
             t.inv_badge()
         };
         lb.push_hit(format!(" {num} "), badge_style, open_hit.clone());
-        lb.push_hit_pad_to(w.saturating_sub(right_w), ' ', pad_s, open_hit.clone());
+        lb.push_hit_pad_to(w.saturating_sub(1 + right_w), ' ', pad_s, open_hit.clone());
         if show_copy {
             let copy_style = if flashed {
                 Style::default()
@@ -862,31 +898,36 @@ fn build_url_pad(
                 .add_modifier(Modifier::BOLD),
             open_hit.clone(),
         );
+        lb.push_hit(" ", pad_s, open_hit.clone());
+        push_wall(&mut lb, border_fg, t.chassis, Some(open_hit.clone()));
         rows.push(lb.finish());
     }
 
-    // Row 1: label
+    // Row 2: │ label │
     {
         let mut lb = LineBuilder::new();
-        push_rail_hit(&mut lb, focused, t, card_bg, Some(open_hit.clone()));
+        push_wall(&mut lb, border_fg, t.chassis, Some(open_hit.clone()));
+        lb.push_hit(" ", pad_s, open_hit.clone());
         lb.push_hit(
-            truncate_display(&label, w.saturating_sub(2) as usize),
+            truncate_display(&label, w.saturating_sub(4) as usize),
             Style::default()
                 .fg(t.ink)
                 .bg(card_bg)
                 .add_modifier(Modifier::BOLD),
             open_hit.clone(),
         );
-        lb.push_hit_pad_to(w, ' ', pad_s, open_hit.clone());
+        lb.push_hit_pad_to(w.saturating_sub(1), ' ', pad_s, open_hit.clone());
+        push_wall(&mut lb, border_fg, t.chassis, Some(open_hit.clone()));
         rows.push(lb.finish());
     }
 
-    // Row 2: recessed OLED URL slot (middle-truncated cleanly when narrow)
+    // Row 3: │ recessed OLED URL slot │
     {
-        let slot_w = w.saturating_sub(4) as usize;
+        let slot_w = w.saturating_sub(6) as usize;
         let display_url = pad_or_truncate(&truncate_mid(&item.url, slot_w), slot_w);
         let mut lb = LineBuilder::new();
-        push_rail_hit(&mut lb, focused, t, card_bg, Some(open_hit.clone()));
+        push_wall(&mut lb, border_fg, t.chassis, Some(open_hit.clone()));
+        lb.push_hit(" ", pad_s, open_hit.clone());
         lb.push_hit(" ", Style::default().bg(t.oled_bg), open_hit.clone());
         lb.push_hit(
             display_url,
@@ -894,20 +935,18 @@ fn build_url_pad(
             open_hit.clone(),
         );
         lb.push_hit(" ", Style::default().bg(t.oled_bg), open_hit.clone());
-        lb.push_hit_pad_to(w, ' ', pad_s, open_hit);
+        lb.push_hit_pad_to(w.saturating_sub(1), ' ', pad_s, open_hit.clone());
+        push_wall(&mut lb, border_fg, t.chassis, Some(open_hit.clone()));
         rows.push(lb.finish());
     }
 
-    // Row 3: extruded lip
-    let lip_fg = if focused {
-        t.accent
-    } else if opened || flashed {
-        t.ok_ink
-    } else {
-        t.pad_shadow
-    };
-    rows.push(lip_line(w, lip_fg, t.chassis));
-    rows
+    // Row 4: bottom 3D lip ┕━━━┙
+    rows.push(frame_lip_line(w, lip_fg, t.chassis, Some(open_hit)));
+    FramedCard {
+        lines: rows,
+        border_fg,
+        card_bg,
+    }
 }
 
 fn build_field_pad(
@@ -917,7 +956,7 @@ fn build_field_pad(
     item: &FieldItem,
     w: u16,
     focused: bool,
-) -> Vec<VirtualLine> {
+) -> FramedCard {
     let t = app.theme;
     let flashed = app.is_recently_copied(&item.value);
     let copied = app.is_value_copied(step_id, &item.value);
@@ -926,18 +965,34 @@ fn build_field_pad(
     } else {
         t.pad
     };
+    let border_fg = if focused || flashed {
+        t.accent
+    } else {
+        t.pad_border
+    };
+    let lip_fg = if focused || flashed {
+        t.accent
+    } else if copied {
+        t.ok_ink
+    } else {
+        t.pad_shadow
+    };
     let pad_s = Style::default().bg(card_bg);
     let hit = HitAction::CopyText {
         label: item.label.clone(),
         text: item.value.clone(),
     };
 
-    let mut rows = Vec::with_capacity(4);
+    let mut rows = Vec::with_capacity(5);
 
-    // Row 0: focused rail + keycap badge + copy status
+    // Row 0: crisp top frame ┌───┐
+    rows.push(frame_top_line(w, border_fg, t.chassis, Some(hit.clone())));
+
+    // Row 1: │ [2] badge + copy status │
     {
         let mut lb = LineBuilder::new();
-        push_rail_hit(&mut lb, focused, t, card_bg, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, t.chassis, Some(hit.clone()));
+        lb.push_hit(" ", pad_s, hit.clone());
         let badge_style = if focused || flashed {
             t.accent_keycap()
         } else {
@@ -953,7 +1008,7 @@ fn build_field_pad(
             ("○ Copy ", t.muted)
         };
         let st_w = UnicodeWidthStr::width(status) as u16;
-        lb.push_hit_pad_to(w.saturating_sub(st_w), ' ', pad_s, hit.clone());
+        lb.push_hit_pad_to(w.saturating_sub(1 + st_w), ' ', pad_s, hit.clone());
         lb.push_hit(
             status,
             Style::default()
@@ -962,28 +1017,31 @@ fn build_field_pad(
                 .add_modifier(Modifier::BOLD),
             hit.clone(),
         );
+        push_wall(&mut lb, border_fg, t.chassis, Some(hit.clone()));
         rows.push(lb.finish());
     }
 
-    // Row 1: field label
+    // Row 2: │ field label │
     {
         let mut lb = LineBuilder::new();
-        push_rail_hit(&mut lb, focused, t, card_bg, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, t.chassis, Some(hit.clone()));
+        lb.push_hit(" ", pad_s, hit.clone());
         lb.push_hit(
-            truncate_display(&item.label, w.saturating_sub(2) as usize),
+            truncate_display(&item.label, w.saturating_sub(4) as usize),
             Style::default()
                 .fg(t.ink)
                 .bg(card_bg)
                 .add_modifier(Modifier::BOLD),
             hit.clone(),
         );
-        lb.push_hit_pad_to(w, ' ', pad_s, hit.clone());
+        lb.push_hit_pad_to(w.saturating_sub(1), ' ', pad_s, hit.clone());
+        push_wall(&mut lb, border_fg, t.chassis, Some(hit.clone()));
         rows.push(lb.finish());
     }
 
-    // Row 2: recessed OLED value slot — press-to-latch phosphor (oled_ink -> led_ok once copied)
+    // Row 3: │ recessed OLED value slot — oled_ink -> led_ok once copied │
     {
-        let slot_w = w.saturating_sub(4) as usize;
+        let slot_w = w.saturating_sub(6) as usize;
         let single_line = item.value.replace('\n', " ");
         let shown = pad_or_truncate(&truncate_mid(&single_line, slot_w), slot_w);
         let val_fg = if copied || flashed {
@@ -992,7 +1050,8 @@ fn build_field_pad(
             t.oled_ink
         };
         let mut lb = LineBuilder::new();
-        push_rail_hit(&mut lb, focused, t, card_bg, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, t.chassis, Some(hit.clone()));
+        lb.push_hit(" ", pad_s, hit.clone());
         lb.push_hit(" ", Style::default().bg(t.oled_bg), hit.clone());
         lb.push_hit(
             shown,
@@ -1000,20 +1059,18 @@ fn build_field_pad(
             hit.clone(),
         );
         lb.push_hit(" ", Style::default().bg(t.oled_bg), hit.clone());
-        lb.push_hit_pad_to(w, ' ', pad_s, hit);
+        lb.push_hit_pad_to(w.saturating_sub(1), ' ', pad_s, hit.clone());
+        push_wall(&mut lb, border_fg, t.chassis, Some(hit.clone()));
         rows.push(lb.finish());
     }
 
-    // Row 3: extruded lip
-    let lip_fg = if focused || flashed {
-        t.accent
-    } else if copied {
-        t.ok_ink
-    } else {
-        t.pad_shadow
-    };
-    rows.push(lip_line(w, lip_fg, t.chassis));
-    rows
+    // Row 4: bottom 3D lip ┕━━━┙
+    rows.push(frame_lip_line(w, lip_fg, t.chassis, Some(hit)));
+    FramedCard {
+        lines: rows,
+        border_fg,
+        card_bg,
+    }
 }
 
 fn build_input_pad(
@@ -1023,7 +1080,7 @@ fn build_input_pad(
     input: &InputField,
     w: u16,
     focused: bool,
-) -> Vec<VirtualLine> {
+) -> FramedCard {
     let t = app.theme;
     let editing_state = match &app.mode {
         Mode::InsertInput {
@@ -1041,15 +1098,31 @@ fn build_input_pad(
     } else {
         t.pad
     };
+    let border_fg = if editing || focused {
+        t.accent
+    } else {
+        t.pad_border
+    };
+    let lip_fg = if editing || focused {
+        t.accent
+    } else if filled {
+        t.ok_ink
+    } else {
+        t.pad_shadow
+    };
     let pad_s = Style::default().bg(card_bg);
     let hit = HitAction::EditInput(input_idx);
 
-    let mut rows = Vec::with_capacity(if editing { 5 } else { 4 });
+    let mut rows = Vec::with_capacity(if editing { 6 } else { 5 });
 
-    // Row 0: focused rail + keycap badge + status
+    // Row 0: crisp top frame ┌───┐
+    rows.push(frame_top_line(w, border_fg, t.chassis, Some(hit.clone())));
+
+    // Row 1: │ [1] badge + status │
     {
         let mut lb = LineBuilder::new();
-        push_rail_hit(&mut lb, editing || focused, t, card_bg, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, t.chassis, Some(hit.clone()));
+        lb.push_hit(" ", pad_s, hit.clone());
         let badge_style = if editing || focused {
             t.accent_keycap()
         } else {
@@ -1065,7 +1138,7 @@ fn build_input_pad(
             ("○ Empty ", t.muted)
         };
         let st_w = UnicodeWidthStr::width(status) as u16;
-        lb.push_hit_pad_to(w.saturating_sub(st_w), ' ', pad_s, hit.clone());
+        lb.push_hit_pad_to(w.saturating_sub(1 + st_w), ' ', pad_s, hit.clone());
         lb.push_hit(
             status,
             Style::default()
@@ -1074,16 +1147,18 @@ fn build_input_pad(
                 .add_modifier(Modifier::BOLD),
             hit.clone(),
         );
+        push_wall(&mut lb, border_fg, t.chassis, Some(hit.clone()));
         rows.push(lb.finish());
     }
 
-    // Row 1: label + subtle (secret) tag when input.secret
+    // Row 2: │ label + subtle (secret) tag │
     {
         let mut lb = LineBuilder::new();
-        push_rail_hit(&mut lb, editing || focused, t, card_bg, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, t.chassis, Some(hit.clone()));
+        lb.push_hit(" ", pad_s, hit.clone());
         let secret_tag = if input.secret { " (secret)" } else { "" };
         let tag_w = UnicodeWidthStr::width(secret_tag) as u16;
-        let lbl_avail = w.saturating_sub(2 + tag_w) as usize;
+        let lbl_avail = w.saturating_sub(4 + tag_w) as usize;
         lb.push_hit(
             truncate_display(input.display_label(), lbl_avail),
             Style::default()
@@ -1092,22 +1167,24 @@ fn build_input_pad(
                 .add_modifier(Modifier::BOLD),
             hit.clone(),
         );
-        if input.secret && lb.col() + tag_w < w {
+        if input.secret && lb.col() + tag_w < w.saturating_sub(1) {
             lb.push_hit(
                 secret_tag,
                 Style::default().fg(t.muted).bg(card_bg),
                 hit.clone(),
             );
         }
-        lb.push_hit_pad_to(w, ' ', pad_s, hit.clone());
+        lb.push_hit_pad_to(w.saturating_sub(1), ' ', pad_s, hit.clone());
+        push_wall(&mut lb, border_fg, t.chassis, Some(hit.clone()));
         rows.push(lb.finish());
     }
 
-    // Row 2: recessed OLED input well
+    // Row 3: │ recessed OLED input well │
     {
-        let slot_w = w.saturating_sub(4) as usize;
+        let slot_w = w.saturating_sub(6) as usize;
         let mut lb = LineBuilder::new();
-        push_rail_hit(&mut lb, editing || focused, t, card_bg, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, t.chassis, Some(hit.clone()));
+        lb.push_hit(" ", pad_s, hit.clone());
         lb.push_hit(" ", Style::default().bg(t.oled_bg), hit.clone());
 
         if let Some((buf, cursor, reveal)) = editing_state {
@@ -1165,11 +1242,12 @@ fn build_input_pad(
         }
 
         lb.push_hit(" ", Style::default().bg(t.oled_bg), hit.clone());
-        lb.push_hit_pad_to(w, ' ', pad_s, hit.clone());
+        lb.push_hit_pad_to(w.saturating_sub(1), ' ', pad_s, hit.clone());
+        push_wall(&mut lb, border_fg, t.chassis, Some(hit.clone()));
         rows.push(lb.finish());
     }
 
-    // Row 3 (only when editing): inline controls hint
+    // Row 4 (only when editing): inline controls hint
     if let Some((_, _, reveal)) = editing_state {
         let hint = if input.secret {
             if reveal {
@@ -1181,26 +1259,25 @@ fn build_input_pad(
             "Tab next  Enter save  Esc done"
         };
         let mut lb = LineBuilder::new();
-        push_rail_hit(&mut lb, true, t, card_bg, Some(hit.clone()));
+        push_wall(&mut lb, border_fg, t.chassis, Some(hit.clone()));
+        lb.push_hit(" ", pad_s, hit.clone());
         lb.push_hit(
-            truncate_display(hint, w.saturating_sub(2) as usize),
+            truncate_display(hint, w.saturating_sub(4) as usize),
             Style::default().fg(t.muted).bg(card_bg),
             hit.clone(),
         );
-        lb.push_hit_pad_to(w, ' ', pad_s, hit);
+        lb.push_hit_pad_to(w.saturating_sub(1), ' ', pad_s, hit.clone());
+        push_wall(&mut lb, border_fg, t.chassis, Some(hit.clone()));
         rows.push(lb.finish());
     }
 
-    // Bottom extruded lip
-    let lip_fg = if editing || focused {
-        t.accent
-    } else if filled {
-        t.ok_ink
-    } else {
-        t.pad_shadow
-    };
-    rows.push(lip_line(w, lip_fg, t.chassis));
-    rows
+    // Bottom 3D lip ┕━━━┙
+    rows.push(frame_lip_line(w, lip_fg, t.chassis, Some(hit)));
+    FramedCard {
+        lines: rows,
+        border_fg,
+        card_bg,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1230,11 +1307,32 @@ fn build_transport_card(
     let passed = out_res.is_some_and(|r| r.exit_code == 0);
     let copied_flash = app.is_recently_copied(&item.content);
     let card_bg = if focused { t.pad_hover } else { t.pad };
+    let border_fg = if focused {
+        t.accent
+    } else if failed {
+        t.led_err
+    } else if passed {
+        t.led_ok
+    } else {
+        t.pad_border
+    };
+    let lip_fg = if focused {
+        t.accent
+    } else if failed {
+        t.led_err
+    } else if passed {
+        t.led_ok
+    } else {
+        t.pad_shadow
+    };
     let pad_s = Style::default().bg(card_bg);
 
     let mut rows = Vec::new();
 
-    // Row 0: focused rail + keycap + label + kind + right buttons (Run + Copy)
+    // Row 0: crisp top frame ┌───┐
+    rows.push(frame_top_line(w, border_fg, t.chassis, None));
+
+    // Row 1: │ [1] label  command     ▶ Run   Copy │
     {
         let run_btn = if let Some(run) = active_run {
             format!(" ◌ {:.1}s ", run.started_at.elapsed().as_secs_f32())
@@ -1248,13 +1346,14 @@ fn build_transport_card(
         };
         let copy_w = UnicodeWidthStr::width(copy_btn) as u16;
         let btns_w = if is_cmd {
-            UnicodeWidthStr::width(run_btn.as_str()) as u16 + 1 + copy_w + 1
+            UnicodeWidthStr::width(run_btn.as_str()) as u16 + 2 + copy_w + 1
         } else {
             copy_w + 1
         };
 
         let mut lb = LineBuilder::new();
-        push_rail_hit(&mut lb, focused, t, card_bg, None);
+        push_wall(&mut lb, border_fg, t.chassis, None);
+        lb.push(" ", pad_s);
         let badge_style = if focused {
             t.accent_keycap()
         } else {
@@ -1263,9 +1362,9 @@ fn build_transport_card(
         lb.push(format!(" {num} "), badge_style);
         lb.push(" ", pad_s);
 
-        let kind_tag = format!("  {}", kind_display(item.kind));
+        let kind_tag = format!("  {}", kind_tag_lower(item.kind));
         let kind_w = UnicodeWidthStr::width(kind_tag.as_str()) as u16;
-        let lbl_avail = w.saturating_sub(lb.col() + btns_w + kind_w + 1) as usize;
+        let lbl_avail = w.saturating_sub(lb.col() + btns_w + kind_w + 2) as usize;
         lb.push(
             truncate_display(&label, lbl_avail),
             Style::default()
@@ -1273,11 +1372,11 @@ fn build_transport_card(
                 .bg(card_bg)
                 .add_modifier(Modifier::BOLD),
         );
-        if lb.col() + kind_w + btns_w < w {
+        if lb.col() + kind_w + btns_w + 1 < w {
             lb.push(kind_tag, Style::default().fg(t.muted).bg(card_bg));
         }
 
-        lb.push_pad_to(w.saturating_sub(btns_w), ' ', pad_s);
+        lb.push_pad_to(w.saturating_sub(1 + btns_w), ' ', pad_s);
         if is_cmd {
             let run_style = if is_running {
                 t.accent_keycap()
@@ -1294,7 +1393,7 @@ fn build_transport_card(
                 }
             };
             lb.push_hit(run_btn, run_style, run_action);
-            lb.push(" ", pad_s);
+            lb.push("  ", pad_s);
         }
         let copy_style = if copied_flash {
             Style::default()
@@ -1302,7 +1401,10 @@ fn build_transport_card(
                 .bg(t.chassis_dark)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(t.ink2).bg(t.chassis_dark)
+            Style::default()
+                .fg(t.ink2)
+                .bg(t.chassis_dark)
+                .add_modifier(Modifier::BOLD)
         };
         lb.push_hit(
             copy_btn,
@@ -1313,11 +1415,12 @@ fn build_transport_card(
             },
         );
         lb.push(" ", pad_s);
+        push_wall(&mut lb, border_fg, t.chassis, None);
         rows.push(lb.finish());
     }
 
-    // Recessed OLED code/command well — SAFE CLICK: always CopyText, never executes!
-    let well_inner_w = w.saturating_sub(4).max(8) as usize;
+    // Recessed OLED code/command well inside `│  ...  │` — SAFE CLICK: always CopyText, never executes!
+    let well_inner_w = w.saturating_sub(6).max(8) as usize;
     let wrapped = wrap_text(
         &item.content,
         well_inner_w
@@ -1332,7 +1435,8 @@ fn build_transport_card(
     };
     for (idx, line_txt) in wrapped.into_iter().take(max_code_lines).enumerate() {
         let mut lb = LineBuilder::new();
-        push_rail_hit(&mut lb, focused, t, card_bg, None);
+        push_wall(&mut lb, border_fg, t.chassis, None);
+        lb.push(" ", pad_s);
         lb.push_hit(" ", Style::default().bg(t.oled_bg), well_hit.clone());
         if is_cmd {
             lb.push_hit(
@@ -1350,17 +1454,19 @@ fn build_transport_card(
             well_hit.clone(),
         );
         lb.push_hit_pad_to(
-            w.saturating_sub(1),
+            w.saturating_sub(2),
             ' ',
             Style::default().bg(t.oled_bg),
             well_hit.clone(),
         );
         lb.push(" ", pad_s);
+        push_wall(&mut lb, border_fg, t.chassis, None);
         rows.push(lb.finish());
     }
     if extra_lines > 0 {
         let mut lb = LineBuilder::new();
-        push_rail_hit(&mut lb, focused, t, card_bg, None);
+        push_wall(&mut lb, border_fg, t.chassis, None);
+        lb.push(" ", pad_s);
         lb.push_hit(
             format!(
                 " … +{extra_lines} more line{}",
@@ -1370,39 +1476,31 @@ fn build_transport_card(
             well_hit.clone(),
         );
         lb.push_hit_pad_to(
-            w.saturating_sub(1),
+            w.saturating_sub(2),
             ' ',
             Style::default().bg(t.oled_bg),
             well_hit,
         );
         lb.push(" ", pad_s);
+        push_wall(&mut lb, border_fg, t.chassis, None);
         rows.push(lb.finish());
     }
 
-    // Per-block inline output sub-well
+    // Per-block inline output sub-well inside the same hardware frame
     if let Some(res) = out_res {
         rows.extend(build_inline_output_well(
             app,
             res,
             w,
+            border_fg,
             card_bg,
             t.oled_panel,
             8,
-            focused,
         ));
     }
 
-    // Extruded lip
-    let lip_fg = if focused {
-        t.accent
-    } else if failed {
-        t.err_ink
-    } else if passed {
-        t.ok_ink
-    } else {
-        t.pad_shadow
-    };
-    rows.push(lip_line(w, lip_fg, t.chassis));
+    // Bottom 3D lip ┕━━━┙
+    rows.push(frame_lip_line(w, lip_fg, t.chassis, None));
     rows
 }
 
@@ -1427,11 +1525,32 @@ fn build_verify_card(
     let blink_on = (app.tick / 4).is_multiple_of(2);
 
     let card_bg = if focused { t.pad_hover } else { t.pad };
+    let border_fg = if failed {
+        t.led_err
+    } else if passed {
+        t.ok_ink
+    } else if focused {
+        t.accent
+    } else {
+        t.pad_border
+    };
+    let lip_fg = if failed {
+        t.led_err
+    } else if passed {
+        t.ok_ink
+    } else if focused {
+        t.accent
+    } else {
+        t.pad_shadow
+    };
     let pad_s = Style::default().bg(card_bg);
 
     let mut rows = Vec::new();
 
-    // Row 0: focused rail + keycap + Verify + status LED + Fix button (on fail) + v Verify button
+    // Row 0: crisp top frame ┌───┐
+    rows.push(frame_top_line(w, border_fg, t.chassis, None));
+
+    // Row 1: │ [2] Verify  ● FAULT     [f Ask Claude to fix]  [v Verify] │
     {
         let fix_btn = " f  Ask Claude to fix ";
         let ver_btn = if let Some(run) = active_run {
@@ -1440,7 +1559,7 @@ fn build_verify_card(
             " v  Verify ".to_string()
         };
         let fix_w = if failed {
-            UnicodeWidthStr::width(fix_btn) as u16 + 1
+            UnicodeWidthStr::width(fix_btn) as u16 + 2
         } else {
             0
         };
@@ -1448,7 +1567,8 @@ fn build_verify_card(
         let btns_w = fix_w + ver_w + 1;
 
         let mut lb = LineBuilder::new();
-        push_rail_hit(&mut lb, focused, t, card_bg, None);
+        push_wall(&mut lb, border_fg, t.chassis, None);
+        lb.push(" ", pad_s);
         let badge_style = if focused {
             t.accent_keycap()
         } else {
@@ -1490,10 +1610,10 @@ fn build_verify_card(
             );
         }
 
-        lb.push_pad_to(w.saturating_sub(btns_w), ' ', pad_s);
-        if failed && lb.col() + btns_w <= w {
+        lb.push_pad_to(w.saturating_sub(1 + btns_w), ' ', pad_s);
+        if failed && lb.col() + btns_w < w {
             lb.push_hit(fix_btn, t.accent_keycap(), HitAction::DiagnoseFault);
-            lb.push(" ", pad_s);
+            lb.push("  ", pad_s);
         }
         let ver_style = if is_running {
             t.accent_keycap()
@@ -1507,17 +1627,18 @@ fn build_verify_card(
         };
         lb.push_hit(ver_btn, ver_style, ver_hit);
         lb.push(" ", pad_s);
+        push_wall(&mut lb, border_fg, t.chassis, None);
         rows.push(lb.finish());
     }
 
-    // Recessed readout well
+    // Recessed readout well inside `│  ...  │`
     if let Some(res) = out_res {
         let well_bg = if failed { t.oled_fault_bg } else { t.oled_bg };
         rows.extend(build_inline_output_well(
-            app, res, w, card_bg, well_bg, 8, focused,
+            app, res, w, border_fg, card_bg, well_bg, 8,
         ));
     } else {
-        let well_inner_w = w.saturating_sub(6).max(8) as usize;
+        let well_inner_w = w.saturating_sub(8).max(8) as usize;
         let wrapped = wrap_text(verify_cmd, well_inner_w);
         let max_lines = 4usize;
         let extra = wrapped.len().saturating_sub(max_lines);
@@ -1527,7 +1648,8 @@ fn build_verify_card(
         };
         for (idx, line_txt) in wrapped.into_iter().take(max_lines).enumerate() {
             let mut lb = LineBuilder::new();
-            push_rail_hit(&mut lb, focused, t, card_bg, None);
+            push_wall(&mut lb, border_fg, t.chassis, None);
+            lb.push(" ", pad_s);
             lb.push_hit(
                 if idx == 0 { " $ " } else { "   " },
                 Style::default().fg(t.oled_muted).bg(t.oled_bg),
@@ -1535,48 +1657,42 @@ fn build_verify_card(
             );
             lb.push_hit(
                 line_txt,
-                Style::default().fg(t.oled_muted).bg(t.oled_bg),
+                Style::default().fg(t.oled_ink).bg(t.oled_bg),
                 well_hit.clone(),
             );
             lb.push_hit_pad_to(
-                w.saturating_sub(1),
+                w.saturating_sub(2),
                 ' ',
                 Style::default().bg(t.oled_bg),
                 well_hit.clone(),
             );
             lb.push(" ", pad_s);
+            push_wall(&mut lb, border_fg, t.chassis, None);
             rows.push(lb.finish());
         }
         if extra > 0 {
             let mut lb = LineBuilder::new();
-            push_rail_hit(&mut lb, focused, t, card_bg, None);
+            push_wall(&mut lb, border_fg, t.chassis, None);
+            lb.push(" ", pad_s);
             lb.push_hit(
                 format!(" … +{extra} more line{}", if extra == 1 { "" } else { "s" }),
                 Style::default().fg(t.oled_muted).bg(t.oled_bg),
                 well_hit.clone(),
             );
             lb.push_hit_pad_to(
-                w.saturating_sub(1),
+                w.saturating_sub(2),
                 ' ',
                 Style::default().bg(t.oled_bg),
                 well_hit,
             );
             lb.push(" ", pad_s);
+            push_wall(&mut lb, border_fg, t.chassis, None);
             rows.push(lb.finish());
         }
     }
 
-    // Extruded lip
-    let lip_fg = if failed {
-        t.err_ink
-    } else if passed {
-        t.ok_ink
-    } else if focused {
-        t.accent
-    } else {
-        t.pad_shadow
-    };
-    rows.push(lip_line(w, lip_fg, t.chassis));
+    // Bottom 3D lip ┕━━━┙
+    rows.push(frame_lip_line(w, lip_fg, t.chassis, None));
     rows
 }
 
@@ -1585,10 +1701,10 @@ fn build_inline_output_well(
     app: &App,
     res: &CommandResult,
     card_w: u16,
+    border_fg: Color,
     card_bg: Color,
     well_bg: Color,
     max_lines: usize,
-    focused: bool,
 ) -> Vec<VirtualLine> {
     let t = app.theme;
     let failed = res.exit_code != 0;
@@ -1616,7 +1732,8 @@ fn build_inline_output_well(
         let copy_w = UnicodeWidthStr::width(copy_chip) as u16;
         let summary = format!(" Exit {}  {}ms", res.exit_code, res.duration_ms);
         let mut lb = LineBuilder::new();
-        push_rail_hit(&mut lb, focused, t, card_bg, None);
+        push_wall(&mut lb, border_fg, t.chassis, None);
+        lb.push(" ", pad_s);
         lb.push("▎", Style::default().fg(rail_fg).bg(well_bg));
         lb.push(
             summary,
@@ -1625,7 +1742,7 @@ fn build_inline_output_well(
                 .bg(well_bg)
                 .add_modifier(Modifier::BOLD),
         );
-        lb.push_pad_to(card_w.saturating_sub(copy_w + 2), ' ', well_s);
+        lb.push_pad_to(card_w.saturating_sub(copy_w + 3), ' ', well_s);
         let chip_style = if copied_flash {
             Style::default()
                 .fg(t.led_ok)
@@ -1644,10 +1761,11 @@ fn build_inline_output_well(
         );
         lb.push(" ", well_s);
         lb.push(" ", pad_s);
+        push_wall(&mut lb, border_fg, t.chassis, None);
         rows.push(lb.finish());
     }
 
-    let inner_w = card_w.saturating_sub(6).max(8) as usize;
+    let inner_w = card_w.saturating_sub(8).max(8) as usize;
     let mut all_out_lines: Vec<(String, Color)> = Vec::new();
 
     for (text, fg) in [
@@ -1670,24 +1788,28 @@ fn build_inline_output_well(
     let extra = all_out_lines.len().saturating_sub(max_lines);
     for (wrapped, fg) in all_out_lines.into_iter().take(max_lines) {
         let mut lb = LineBuilder::new();
-        push_rail_hit(&mut lb, focused, t, card_bg, None);
+        push_wall(&mut lb, border_fg, t.chassis, None);
+        lb.push(" ", pad_s);
         lb.push("▎ ", Style::default().fg(rail_fg).bg(well_bg));
         lb.push(wrapped, Style::default().fg(fg).bg(well_bg));
-        lb.push_pad_to(card_w.saturating_sub(1), ' ', well_s);
+        lb.push_pad_to(card_w.saturating_sub(2), ' ', well_s);
         lb.push(" ", pad_s);
+        push_wall(&mut lb, border_fg, t.chassis, None);
         rows.push(lb.finish());
     }
 
     if extra > 0 {
         let mut lb = LineBuilder::new();
-        push_rail_hit(&mut lb, focused, t, card_bg, None);
+        push_wall(&mut lb, border_fg, t.chassis, None);
+        lb.push(" ", pad_s);
         lb.push("▎ ", Style::default().fg(rail_fg).bg(well_bg));
         lb.push(
             format!("… +{extra} more line{}", if extra == 1 { "" } else { "s" }),
             Style::default().fg(t.oled_muted).bg(well_bg),
         );
-        lb.push_pad_to(card_w.saturating_sub(1), ' ', well_s);
+        lb.push_pad_to(card_w.saturating_sub(2), ' ', well_s);
         lb.push(" ", pad_s);
+        push_wall(&mut lb, border_fg, t.chassis, None);
         rows.push(lb.finish());
     }
 
@@ -1698,10 +1820,14 @@ fn build_fallback_output_card(app: &App, res: &CommandResult, w: u16) -> Vec<Vir
     let t = app.theme;
     let failed = res.exit_code != 0;
     let card_bg = t.pad;
+    let border_fg = if failed { t.led_err } else { t.led_ok };
     let pad_s = Style::default().bg(card_bg);
     let mut rows = Vec::new();
 
+    rows.push(frame_top_line(w, border_fg, t.chassis, None));
+
     let mut hdr = LineBuilder::new();
+    push_wall(&mut hdr, border_fg, t.chassis, None);
     hdr.push(" ", pad_s);
     hdr.push(
         "Output  ",
@@ -1710,22 +1836,19 @@ fn build_fallback_output_card(app: &App, res: &CommandResult, w: u16) -> Vec<Vir
             .bg(card_bg)
             .add_modifier(Modifier::BOLD),
     );
-    let cmd_avail = w.saturating_sub(hdr.col() + 2) as usize;
+    let cmd_avail = w.saturating_sub(hdr.col() + 3) as usize;
     hdr.push(
         truncate_display(&res.command, cmd_avail),
         Style::default().fg(t.muted).bg(card_bg),
     );
-    hdr.push_pad_to(w, ' ', pad_s);
+    hdr.push_pad_to(w.saturating_sub(1), ' ', pad_s);
+    push_wall(&mut hdr, border_fg, t.chassis, None);
     rows.push(hdr.finish());
 
     let well_bg = if failed { t.oled_fault_bg } else { t.oled_bg };
     rows.extend(build_inline_output_well(
-        app, res, w, card_bg, well_bg, 6, false,
+        app, res, w, border_fg, card_bg, well_bg, 6,
     ));
-    rows.push(lip_line(
-        w,
-        if failed { t.err_ink } else { t.ok_ink },
-        t.chassis,
-    ));
+    rows.push(frame_lip_line(w, border_fg, t.chassis, None));
     rows
 }

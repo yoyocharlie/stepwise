@@ -1,8 +1,8 @@
 use crate::model::{Guide, OledMessage, OledRole};
 use crate::ui::app::{App, HitAction, HitRegion, HwMode, Mode, PendingHandoff};
 use crate::ui::text::{
-    draw_oled_top_rim, fill_rect, register_line_hits, render_input_with_cursor, truncate_display,
-    wrap_text, LineBuilder, VirtualLine,
+    draw_heavy_rule_row, draw_light_rule_row, fill_rect, register_line_hits,
+    render_input_with_cursor, truncate_display, wrap_text, LineBuilder, VirtualLine,
 };
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -194,13 +194,13 @@ pub fn render_oled_ticker(frame: &mut Frame, app: &mut App, area: Rect) {
     let t = app.theme;
 
     if area.height >= 2 {
-        draw_oled_top_rim(
+        draw_heavy_rule_row(
             frame.buffer_mut(),
             area.x,
             area.y,
             area.width,
-            t.oled_bg,
             t.bezel,
+            t.chassis,
         );
     }
 
@@ -276,18 +276,22 @@ pub fn render_oled_panel(frame: &mut Frame, app: &mut App, area: Rect) {
         action: HitAction::FocusOled,
     });
 
-    // Row 0: top chamfer into recessed OLED panel
-    draw_oled_top_rim(
-        frame.buffer_mut(),
-        area.x,
-        area.y,
-        area.width,
-        t.oled_panel,
-        t.bezel,
-    );
+    // Row 0: crisp heavy horizontal instrument divider when split below Deck
+    let has_top_seam = app.hw_mode != HwMode::Oled;
+    if has_top_seam {
+        draw_heavy_rule_row(
+            frame.buffer_mut(),
+            area.x,
+            area.y,
+            area.width,
+            t.bezel,
+            t.chassis,
+        );
+    }
 
-    // Row 1: OLED header strip with power/fault/sync LED + linked channel + optional cwd + mode switch
-    let hdr_rect = Rect::new(area.x, area.y + 1, area.width, 1);
+    // OLED header strip with power/fault/sync LED + linked channel + optional cwd + mode switch
+    let hdr_y = if has_top_seam { area.y + 1 } else { area.y };
+    let hdr_rect = Rect::new(area.x, hdr_y, area.width, 1);
     fill_rect(frame.buffer_mut(), hdr_rect, t.oled_panel);
     {
         let toggle_lbl = if app.hw_mode == HwMode::Oled {
@@ -376,7 +380,7 @@ pub fn render_oled_panel(frame: &mut Frame, app: &mut App, area: Rect) {
         frame.render_widget(Paragraph::new(vl.line), hdr_rect);
     }
 
-    // Bottom composer row (1 row)
+    // Bottom composer row (1 row) + crisp hairline divider directly above when not showing confirm tray
     let composer_y = area.y + area.height - 1;
     let composer_rect = Rect::new(area.x, composer_y, area.width, 1);
 
@@ -385,7 +389,11 @@ pub fn render_oled_panel(frame: &mut Frame, app: &mut App, area: Rect) {
         Mode::ConfirmHandoff(p) => Some(p.clone()),
         _ => None,
     };
-    let avail_mid_h = area.height.saturating_sub(3); // minus chamfer, hdr, composer
+    let top_chrome_h: u16 = if has_top_seam { 2 } else { 1 };
+    let show_composer_rule = pending.is_none() && area.height >= top_chrome_h + 3;
+    let bot_chrome_h: u16 = if show_composer_rule { 2 } else { 1 };
+
+    let avail_mid_h = area.height.saturating_sub(top_chrome_h + bot_chrome_h);
     let confirm_h = if let Some(ref p) = pending {
         let warn_extra = usize::from(p.missing_inputs_count > 0);
         let wanted = (3 + p.preview_lines.len().min(4) + warn_extra) as u16;
@@ -394,7 +402,7 @@ pub fn render_oled_panel(frame: &mut Frame, app: &mut App, area: Rect) {
         0
     };
 
-    let log_y = area.y + 2;
+    let log_y = area.y + top_chrome_h;
     let log_h = avail_mid_h.saturating_sub(confirm_h);
 
     // Render scrollable OLED message log
@@ -412,6 +420,17 @@ pub fn render_oled_panel(frame: &mut Frame, app: &mut App, area: Rect) {
             confirm_h,
         );
         render_confirm_tray(frame, app, &p, tray_rect);
+    }
+
+    if show_composer_rule {
+        draw_light_rule_row(
+            frame.buffer_mut(),
+            area.x,
+            composer_y.saturating_sub(1),
+            area.width,
+            t.oled_rule,
+            t.oled_bg,
+        );
     }
 
     // Render inline composer bar
@@ -707,14 +726,10 @@ fn render_oled_composer(frame: &mut Frame, app: &mut App, area: Rect) {
     let send_w = UnicodeWidthStr::width(send_btn) as u16;
     let mut lb = LineBuilder::new();
 
-    let prompt_style = if composing || has_text {
-        Style::default()
-            .fg(t.accent_oled)
-            .bg(t.oled_panel)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(t.oled_muted).bg(t.oled_panel)
-    };
+    let prompt_style = Style::default()
+        .fg(t.accent_oled)
+        .bg(t.oled_panel)
+        .add_modifier(Modifier::BOLD);
     lb.push_hit(" › ", prompt_style, HitAction::FocusOledCompose);
 
     let field_w = area.width.saturating_sub(lb.col() + send_w + 1) as usize;
@@ -767,7 +782,10 @@ fn render_oled_composer(frame: &mut Frame, app: &mut App, area: Rect) {
     let send_style = if has_text {
         t.accent_keycap()
     } else {
-        Style::default().fg(t.oled_muted).bg(t.oled_rule)
+        Style::default()
+            .fg(t.oled_ink)
+            .bg(t.oled_rule)
+            .add_modifier(Modifier::BOLD)
     };
     lb.push_hit(send_btn, send_style, HitAction::SubmitOledCompose);
 

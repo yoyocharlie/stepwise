@@ -1,7 +1,7 @@
 use crate::model::CopyKind;
 use crate::ui::app::{palette_suggestion, App, Focus, HitAction, HwMode, Mode, ToastKind};
 use crate::ui::text::{
-    draw_groove_row, draw_lip_row, draw_oled_bot_rim, draw_oled_top_rim, fill_rect,
+    draw_heavy_box_bot_row, draw_heavy_box_top_row, draw_heavy_rule_row, draw_lip_row, fill_rect,
     register_line_hits, render_input_with_cursor, render_scope_wave, truncate_display, LineBuilder,
 };
 use ratatui::layout::Rect;
@@ -23,7 +23,7 @@ pub fn render_top_plate(frame: &mut Frame, app: &mut App, area: Rect) {
 
     // 1-cell leading margin for left/right symmetry + brand stamp
     lb.push(" ", base_bg);
-    lb.push(" ◢ stepwise ", t.accent_keycap());
+    lb.push(" ◆ stepwise ", t.accent_keycap());
     lb.push(" ", base_bg);
 
     if let Some(ref guide) = app.guide {
@@ -130,10 +130,10 @@ pub fn render_top_plate(frame: &mut Frame, app: &mut App, area: Rect) {
             if empty > 0 {
                 lb.push(
                     "░".repeat(empty),
-                    Style::default().fg(t.pad_shadow).bg(t.chassis_dark),
+                    Style::default().fg(t.muted).bg(t.chassis_dark),
                 );
             }
-            lb.push(count_str, Style::default().fg(t.muted).bg(t.chassis_dark));
+            lb.push(count_str, Style::default().fg(t.ink2).bg(t.chassis_dark));
             if all_done {
                 lb.push(
                     done_badge,
@@ -182,7 +182,7 @@ pub fn render_top_plate(frame: &mut Frame, app: &mut App, area: Rect) {
             };
             lb.push_hit(
                 theme_chip,
-                Style::default().fg(t.muted).bg(chip_bg),
+                Style::default().fg(t.ink2).bg(chip_bg),
                 HitAction::CycleTheme,
             );
         }
@@ -199,7 +199,7 @@ pub fn render_top_plate(frame: &mut Frame, app: &mut App, area: Rect) {
                 } else {
                     t.pad
                 };
-                Style::default().fg(t.muted).bg(bg)
+                Style::default().fg(t.ink2).bg(bg)
             };
             lb.push_hit(zen_chip, zen_style, HitAction::ToggleZen);
         }
@@ -219,7 +219,7 @@ pub fn render_top_plate(frame: &mut Frame, app: &mut App, area: Rect) {
             };
             lb.push_hit(
                 chip,
-                Style::default().fg(t.muted).bg(chip_bg),
+                Style::default().fg(t.ink2).bg(chip_bg),
                 HitAction::CycleTheme,
             );
         }
@@ -231,7 +231,7 @@ pub fn render_top_plate(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(Paragraph::new(vl.line), row0);
 
     if area.height >= 2 {
-        draw_groove_row(
+        draw_heavy_rule_row(
             frame.buffer_mut(),
             area.x,
             area.y + 1,
@@ -327,7 +327,7 @@ pub fn render_footplate(frame: &mut Frame, app: &mut App, area: Rect) {
             frame.render_widget(Paragraph::new(lb.finish().line), row0);
         }
         _ => {
-            draw_lip_row(
+            draw_heavy_rule_row(
                 frame.buffer_mut(),
                 row0.x,
                 row0.y,
@@ -546,9 +546,10 @@ pub fn render_empty_standby(frame: &mut Frame, app: &mut App, area: Rect) {
     let bay_x = area.x + area.width.saturating_sub(bay_w) / 2;
     let bay = Rect::new(bay_x, top_y, bay_w, bay_h);
 
-    // Recessed OLED bay (supports compact standby down to bay_h >= 2)
+    // Framed recessed OLED bay (supports compact standby down to bay_h >= 2)
     if bay.height >= 2 {
-        draw_oled_top_rim(
+        let bezel_s = Style::default().fg(t.bezel).bg(t.chassis);
+        draw_heavy_box_top_row(
             frame.buffer_mut(),
             bay.x,
             bay.y,
@@ -557,16 +558,16 @@ pub fn render_empty_standby(frame: &mut Frame, app: &mut App, area: Rect) {
             t.chassis,
         );
         let inner_h = bay.height.saturating_sub(2);
-        if inner_h > 0 {
+        let interior_w = bay.width.saturating_sub(2);
+        if inner_h > 0 && interior_w >= 8 {
             let inner = Rect::new(bay.x, bay.y + 1, bay.width, inner_h);
-            fill_rect(frame.buffer_mut(), inner, t.oled_bg);
-
             let oled = Style::default().bg(t.oled_bg);
             let mut lines = Vec::new();
 
             // Row 0: Status row
             {
                 let mut lb = LineBuilder::new();
+                lb.push("┃", bezel_s);
                 lb.push("  ● ", Style::default().fg(t.accent_oled).bg(t.oled_bg));
                 lb.push(
                     "Standby",
@@ -577,17 +578,20 @@ pub fn render_empty_standby(frame: &mut Frame, app: &mut App, area: Rect) {
                 );
                 let right = "IDLE  ";
                 let right_w = UnicodeWidthStr::width(right) as u16;
-                if lb.col() + right_w < bay.width {
-                    lb.push_pad_to(bay.width.saturating_sub(right_w), ' ', oled);
+                if lb.col() + right_w < bay.width.saturating_sub(1) {
+                    lb.push_pad_to(bay.width.saturating_sub(right_w + 1), ' ', oled);
                     lb.push(right, Style::default().fg(t.oled_muted).bg(t.oled_bg));
                 }
-                lb.push_pad_to(bay.width, ' ', oled);
+                lb.push_pad_to(bay.width.saturating_sub(1), ' ', oled);
+                lb.push("┃", bezel_s);
                 lines.push(lb.finish().line);
             }
 
             if inner_h >= 5 {
                 let mut blank = LineBuilder::new();
-                blank.push_pad_to(bay.width, ' ', oled);
+                blank.push("┃", bezel_s);
+                blank.push_pad_to(bay.width.saturating_sub(1), ' ', oled);
+                blank.push("┃", bezel_s);
                 lines.push(blank.finish().line);
             }
 
@@ -595,9 +599,10 @@ pub fn render_empty_standby(frame: &mut Frame, app: &mut App, area: Rect) {
             if inner_h >= 2 {
                 let msg = truncate_display(
                     "Waiting for instructions from Claude Code.",
-                    bay.width.saturating_sub(4) as usize,
+                    interior_w.saturating_sub(4) as usize,
                 );
                 let mut lb = LineBuilder::new();
+                lb.push("┃", bezel_s);
                 lb.push("  ", oled);
                 lb.push(
                     msg,
@@ -606,14 +611,16 @@ pub fn render_empty_standby(frame: &mut Frame, app: &mut App, area: Rect) {
                         .bg(t.oled_bg)
                         .add_modifier(Modifier::BOLD),
                 );
-                lb.push_pad_to(bay.width, ' ', oled);
+                lb.push_pad_to(bay.width.saturating_sub(1), ' ', oled);
+                lb.push("┃", bezel_s);
                 lines.push(lb.finish().line);
             }
 
             // Sub-copy highlighting /stepwise and stepwise load --open in led_ok
             if inner_h >= 3 {
-                let full_w = bay.width.saturating_sub(4) as usize;
+                let full_w = interior_w.saturating_sub(4) as usize;
                 let mut lb = LineBuilder::new();
+                lb.push("┃", bezel_s);
                 lb.push("  ", oled);
                 if full_w >= 68 {
                     let muted = Style::default().fg(t.oled_muted).bg(t.oled_bg);
@@ -630,24 +637,29 @@ pub fn render_empty_standby(frame: &mut Frame, app: &mut App, area: Rect) {
                     let sub = truncate_display("Run /stepwise or stepwise load --open.", full_w);
                     lb.push(sub, Style::default().fg(t.led_ok).bg(t.oled_bg));
                 }
-                lb.push_pad_to(bay.width, ' ', oled);
+                lb.push_pad_to(bay.width.saturating_sub(1), ' ', oled);
+                lb.push("┃", bezel_s);
                 lines.push(lb.finish().line);
             }
 
             if inner_h >= 6 {
                 let mut blank = LineBuilder::new();
-                blank.push_pad_to(bay.width, ' ', oled);
+                blank.push("┃", bezel_s);
+                blank.push_pad_to(bay.width.saturating_sub(1), ' ', oled);
+                blank.push("┃", bezel_s);
                 lines.push(blank.finish().line);
             }
 
-            // Live idle Braille scope directly above bottom chamfer (no lopsided blank row below)
+            // Live idle Braille scope directly above bottom bezel
             if inner_h >= 4 {
-                let wave_w = bay.width.saturating_sub(4) as usize;
+                let wave_w = interior_w.saturating_sub(4).max(4) as usize;
                 let wave = render_scope_wave(app.tick, false, false, wave_w);
                 let mut lb = LineBuilder::new();
+                lb.push("┃", bezel_s);
                 lb.push("  ", oled);
                 lb.push(wave, Style::default().fg(t.oled_rule).bg(t.oled_bg));
-                lb.push_pad_to(bay.width, ' ', oled);
+                lb.push_pad_to(bay.width.saturating_sub(1), ' ', oled);
+                lb.push("┃", bezel_s);
                 lines.push(lb.finish().line);
             }
 
@@ -655,12 +667,12 @@ pub fn render_empty_standby(frame: &mut Frame, app: &mut App, area: Rect) {
             frame.render_widget(Paragraph::new(lines), inner);
         }
 
-        draw_oled_bot_rim(
+        draw_heavy_box_bot_row(
             frame.buffer_mut(),
             bay.x,
             bay.y + bay.height - 1,
             bay.width,
-            t.pad_border,
+            t.bezel,
             t.chassis,
         );
     }
